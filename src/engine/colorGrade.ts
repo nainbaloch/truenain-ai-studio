@@ -108,6 +108,7 @@ export function gradeImageData(
   custom: CustomColorCorrection | null,
   zoom = 1,
   vignette = true,
+  cropOffset?: { ox: number; oy: number; fullW: number; fullH: number },
 ): ImageData {
   if (!custom && preset <= 0) {
     return src;
@@ -132,8 +133,12 @@ export function gradeImageData(
   const inv255 = 1 / 255;
   const useKernel = denoise > 0.001 || sharp > 0.001;
 
-  const halfW = w / 2;
-  const halfH = h / 2;
+  const ox = cropOffset ? cropOffset.ox : 0;
+  const oy = cropOffset ? cropOffset.oy : 0;
+  const fullW = cropOffset ? cropOffset.fullW : w;
+  const fullH = cropOffset ? cropOffset.fullH : h;
+  const halfW = fullW / 2;
+  const halfH = fullH / 2;
   const vigCorner = Math.sqrt(halfW * halfW + halfH * halfH) || 1;
 
   for (let y = 0; y < h; y++) {
@@ -142,7 +147,7 @@ export function gradeImageData(
     const row = y * w;
     const rowUp = yUp * w;
     const rowDn = yDn * w;
-    const dy = y + 0.5 - halfH;
+    const dy = oy + y + 0.5 - halfH;
 
     for (let x = 0; x < w; x++) {
       const idx = (row + x) * 4;
@@ -232,7 +237,7 @@ export function gradeImageData(
 
       // 5) multiplicative vignette with linear radius
       if (vig > 0.0001) {
-        const dx = x + 0.5 - halfW;
+        const dx = ox + x + 0.5 - halfW;
         const rad = Math.sqrt(dx * dx + dy * dy) / vigCorner;
         const k = 1 - vig * smooth(0.2, 0.8, rad);
         r *= k;

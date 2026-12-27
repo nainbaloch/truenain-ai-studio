@@ -321,7 +321,7 @@ export const ControlsSheet: React.FC<ControlsSheetProps> = (props) => {
                 <input
                   type="range"
                   min={1}
-                  max={8}
+                  max={12}
                   step={0.05}
                   value={props.zoom}
                   onChange={(e) => props.onZoomChange(parseFloat(e.target.value))}

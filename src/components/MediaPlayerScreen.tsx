@@ -37,6 +37,7 @@ import {
   normalizeDeg,
 } from '../engine/playbackMath';
 import { scoreFrameSharpness } from '../engine/sharpFrameScorer';
+import { renderSharpViewport } from '../engine/sharpViewport';
 import { ControlsSheet, SheetTab } from './ControlsSheet';
 import { ColorCorrectionPanel } from './ColorCorrectionPanel';
 
@@ -104,11 +105,18 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const sharpCanvasRef = useRef<HTMLCanvasElement>(null);
+  const sharpSettleRef = useRef<number | null>(null);
+  const [sharpVisible, setSharpVisible] = useState(false);
   const hideTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef<{ time: number; x: number } | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const rotStartRef = useRef<{ touchAngle: number; startRot: number; downX: number; downY: number; dragging: boolean } | null>(null);
   const dragRef = useRef<{ downX: number; downY: number; startTime: number; panX: number; panY: number; mode: 'none' | 'scrub' | 'pan' } | null>(null);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const tapTimerRef = useRef<number | null>(null);
+  const seekFlashTimerRef = useRef<number | null>(null);
 
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(initialPositionSec);
@@ -181,6 +189,32 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
     };
   }, [controlsVisible, playing, scheduleHide]);
 
+  // Reset per-video state when switching videos via Prev / Next
+  useEffect(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setRot90(0);
+    setFineRot(0);
+    setAbStart(null);
+    setAbEnd(null);
+    setAbEnabled(false);
+    setHoldBoost(false);
+    setSharpVisible(false);
+    setDuration(video.durationSec || 0);
+    setVideoSize({ w: video.width || 1280, h: video.height || 720 });
+  }, [video.id, video.durationSec, video.width, video.height]);
+
+  // Clean up timers on unmount
+  useEffect(() => {
+    return () => {
+      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+      if (sharpSettleRef.current) window.clearTimeout(sharpSettleRef.current);
+      if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+      if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
+      if (seekFlashTimerRef.current) window.clearTimeout(seekFlashTimerRef.current);
+    };
+  }, []);
+
   // Apply playback speed (including long-press 2x boost)
   useEffect(() => {
     const vid = videoRef.current;
@@ -204,6 +238,61 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
     }, 2500);
     return () => window.clearInterval(id);
   }, [onSavePosition]);
+
+  // Settled Catmull-Rom bicubic sharp overlay when paused + zoomed (mirrors zoomOverlay in MainActivity.java)
+  useEffect(() => {
+    if (sharpSettleRef.current) window.clearTimeout(sharpSettleRef.current);
+    setSharpVisible(false);
+    if (playing || zoom <= 1.05) return;
+
+    sharpSettleRef.current = window.setTimeout(() => {
+      const vid = videoRef.current;
+      const sharp = sharpCanvasRef.current;
+      if (!vid || !sharp || !vid.paused || vid.videoWidth <= 0 || vid.videoHeight <= 0) return;
+      const base = computeDisplayScale(
+        containerSize.w,
+        containerSize.h,
+        videoSize.w,
+        videoSize.h,
+        totalRot,
+        displayMode,
+      );
+      const ok = renderSharpViewport({
+        source: vid,
+        srcW: vid.videoWidth,
+        srcH: vid.videoHeight,
+        targetCanvas: sharp,
+        viewW: containerSize.w,
+        viewH: containerSize.h,
+        baseScale: base,
+        zoom,
+        panX: pan.x,
+        panY: pan.y,
+        rotDeg: totalRot,
+        gradePreset,
+        customColor,
+      });
+      if (ok) setSharpVisible(true);
+    }, 220);
+
+    return () => {
+      if (sharpSettleRef.current) window.clearTimeout(sharpSettleRef.current);
+    };
+  }, [
+    playing,
+    zoom,
+    pan.x,
+    pan.y,
+    totalRot,
+    displayMode,
+    currentTime,
+    containerSize.w,
+    containerSize.h,
+    videoSize.w,
+    videoSize.h,
+    gradePreset,
+    customColor,
+  ]);
 
   // Clamp pan when zoom/rotation/displayMode changes
   const clampPan = useCallback(
@@ -247,7 +336,8 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
       setCurrentTime(next);
       if (showFlash) {
         setSeekFlash(deltaSec < 0 ? `« ${Math.abs(deltaSec)}s` : `${Math.abs(deltaSec)}s »`);
-        window.setTimeout(() => setSeekFlash(null), 650);
+        if (seekFlashTimerRef.current) window.clearTimeout(seekFlashTimerRef.current);
+        seekFlashTimerRef.current = window.setTimeout(() => setSeekFlash(null), 650);
       }
       setControlsVisible(true);
       scheduleHide();
@@ -316,15 +406,17 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
     const w = vid.videoWidth;
     const h = vid.videoHeight;
     const canvas = document.createElement('canvas');
-    const swap = Math.abs(Math.sin((totalRot * Math.PI) / 180)) >= 0.707;
-    canvas.width = swap ? h : w;
-    canvas.height = swap ? w : h;
+    const rad = (totalRot * Math.PI) / 180;
+    const ac = Math.abs(Math.cos(rad));
+    const as = Math.abs(Math.sin(rad));
+    canvas.width = Math.max(1, Math.ceil(w * ac + h * as));
+    canvas.height = Math.max(1, Math.ceil(w * as + h * ac));
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     ctx.save();
     ctx.translate(canvas.width / 2, canvas.height / 2);
-    ctx.rotate((totalRot * Math.PI) / 180);
+    ctx.rotate(rad);
     ctx.drawImage(vid, -w / 2, -h / 2, w, h);
     ctx.restore();
 
@@ -416,7 +508,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
     onToast('Reset to Original');
   }, [onPresetChange, onCustomColorReset, onSpeedChange, onToast]);
 
-  // Pointer handlers for tap / double-tap / long-press 2x / horizontal scrub / pan
+  // Pointer handlers for tap / double-tap / long-press 2x / horizontal scrub / pan / pinch-to-zoom
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     setSpeedMenuOpen(false);
@@ -424,6 +516,26 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
 
     if (gestureLocked) return;
+
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture errors
+    }
+
+    if (activePointersRef.current.size === 2) {
+      if (longPressTimerRef.current) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+      setHoldBoost(false);
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchRef.current = { dist: Math.max(10, dist), zoom };
+      dragRef.current = null;
+      return;
+    }
 
     const vid = videoRef.current;
     dragRef.current = {
@@ -444,8 +556,22 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (gestureLocked) return;
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (pinchRef.current && activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const nextZ = Math.max(1, Math.min(12, pinchRef.current.zoom * (dist / pinchRef.current.dist)));
+      setZoom(nextZ);
+      setPan((p) => clampPan(p.x, p.y, nextZ, totalRot, displayMode));
+      return;
+    }
+
     const d = dragRef.current;
-    if (!d || gestureLocked) return;
+    if (!d) return;
     const dx = e.clientX - d.downX;
     const dy = e.clientY - d.downY;
 
@@ -477,9 +603,16 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
   };
 
   const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(e.pointerId);
     if (longPressTimerRef.current) {
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
+    }
+    if (pinchRef.current) {
+      if (activePointersRef.current.size < 2) {
+        pinchRef.current = null;
+      }
+      return;
     }
     if (holdBoost) {
       setHoldBoost(false);
@@ -509,6 +642,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
       Math.abs(relX - lastTapRef.current.x) < 80
     ) {
       lastTapRef.current = null;
+      if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
       if (relX < width * 0.35) {
         seekBy(-seekStepSec, true);
       } else if (relX > width * 0.65) {
@@ -520,7 +654,8 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
     }
 
     lastTapRef.current = { time: now, x: relX };
-    window.setTimeout(() => {
+    if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
+    tapTimerRef.current = window.setTimeout(() => {
       if (lastTapRef.current && Date.now() - lastTapRef.current.time >= 260) {
         setControlsVisible((v) => !v);
         lastTapRef.current = null;
@@ -619,7 +754,8 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
             maxHeight: 'none',
             transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${effectiveScale}) rotate(${totalRot}deg)`,
             transformOrigin: 'center center',
-            filter: cssFilter,
+            filter: cssFilter === 'none' ? undefined : cssFilter,
+            opacity: sharpVisible ? 0 : 1,
           }}
           className="pointer-events-none"
           onLoadedMetadata={(e) => {
@@ -656,6 +792,17 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
               window.setTimeout(() => onNextVideo(), 800);
             }
           }}
+        />
+        <canvas
+          ref={sharpCanvasRef}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            opacity: sharpVisible ? 1 : 0,
+          }}
+          className="pointer-events-none"
         />
       </div>
 

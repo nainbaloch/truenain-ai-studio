@@ -148,7 +148,7 @@ export function scaleBicubic(
 
         for (let ch = 0; ch < 3; ch++) {
           const cv = copy[idx + ch];
-          const avg = (copy[iL + ch] + copy[iR + ch] + copy[iU + ch] + copy[iD + ch]) >> 2;
+          const avg = (copy[iL + ch] + copy[iR + ch] + copy[iU + ch] + copy[iD + ch]) * 0.25;
           let hp = cv - avg;
           if (hp > 30) hp = 30;
           else if (hp < -30) hp = -30;

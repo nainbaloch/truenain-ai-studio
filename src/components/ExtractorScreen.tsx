@@ -65,8 +65,15 @@ export const ExtractorScreen: React.FC<ExtractorScreenProps> = ({
     vid.src = video.url;
 
     await new Promise<void>((resolve) => {
-      vid.onloadedmetadata = () => resolve();
-      vid.onerror = () => resolve();
+      const timer = window.setTimeout(() => resolve(), 5000);
+      vid.onloadedmetadata = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      vid.onerror = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
     });
 
     const w = vid.videoWidth || 0;

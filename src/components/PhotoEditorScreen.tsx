@@ -26,6 +26,8 @@ export const PhotoEditorScreen: React.FC<PhotoEditorScreenProps> = ({
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const dragRef = useRef<{ downX: number; downY: number; panX: number; panY: number } | null>(null);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ dist: number; scale: number } | null>(null);
 
   const [index, setIndex] = useState(0);
   const [imgSize, setImgSize] = useState({ w: 0, h: 0 });
@@ -56,6 +58,7 @@ export const PhotoEditorScreen: React.FC<PhotoEditorScreenProps> = ({
   useEffect(() => {
     if (!currentFile) return;
     const url = URL.createObjectURL(currentFile);
+    setImgSize({ w: 0, h: 0 });
     setHasAlpha(currentFile.type === 'image/png' || currentFile.type === 'image/webp');
     setRotationQuarter(0);
     setUserScale(1);
@@ -97,7 +100,8 @@ export const PhotoEditorScreen: React.FC<PhotoEditorScreenProps> = ({
 
   const zoomBy = (factor: number) => {
     if (saving) return;
-    const next = Math.max(1, Math.min(8, userScale * factor));
+    const next = Math.max(1, Math.min(12, userScale * factor));
+    if (Math.abs(next - userScale) < 0.001) return;
     setUserScale(next);
     setPan((p) => clampPan(p.x, p.y, next));
     setDirty(true);
@@ -133,27 +137,40 @@ export const PhotoEditorScreen: React.FC<PhotoEditorScreenProps> = ({
       const rCtx = rotCanvas.getContext('2d');
       if (!rCtx) throw new Error('Canvas unavailable');
 
+      rCtx.imageSmoothingEnabled = true;
+      rCtx.imageSmoothingQuality = 'high';
       rCtx.translate(effectiveW / 2, effectiveH / 2);
       rCtx.rotate((rotationQuarter * Math.PI) / 2);
       rCtx.drawImage(img, -imgSize.w / 2, -imgSize.h / 2, imgSize.w, imgSize.h);
 
-      // 2) Invert view transform to get exact visible crop in rotated photo space
-      const halfStageW = stageSize.w / 2;
-      const halfStageH = stageSize.h / 2;
-      const left = Math.max(0, (-halfStageW - pan.x) / totalScale + effectiveW / 2);
-      const top = Math.max(0, (-halfStageH - pan.y) / totalScale + effectiveH / 2);
-      const right = Math.min(effectiveW, (halfStageW - pan.x) / totalScale + effectiveW / 2);
-      const bottom = Math.min(effectiveH, (halfStageH - pan.y) / totalScale + effectiveH / 2);
+      let outCanvas: HTMLCanvasElement;
+      let cw = effectiveW;
+      let ch = effectiveH;
 
-      const cw = Math.max(1, Math.round(right - left));
-      const ch = Math.max(1, Math.round(bottom - top));
+      // Preserve exact full rotated dimensions when unzoomed (avoids float rounding shaving 1px)
+      if (userScale <= 1.001) {
+        outCanvas = rotCanvas;
+      } else {
+        // Invert view transform to get exact visible crop in rotated photo space
+        const halfStageW = stageSize.w / 2;
+        const halfStageH = stageSize.h / 2;
+        const left = Math.max(0, (-halfStageW - pan.x) / totalScale + effectiveW / 2);
+        const top = Math.max(0, (-halfStageH - pan.y) / totalScale + effectiveH / 2);
+        const right = Math.min(effectiveW, (halfStageW - pan.x) / totalScale + effectiveW / 2);
+        const bottom = Math.min(effectiveH, (halfStageH - pan.y) / totalScale + effectiveH / 2);
 
-      const outCanvas = document.createElement('canvas');
-      outCanvas.width = cw;
-      outCanvas.height = ch;
-      const oCtx = outCanvas.getContext('2d');
-      if (!oCtx) throw new Error('Canvas unavailable');
-      oCtx.drawImage(rotCanvas, left, top, cw, ch, 0, 0, cw, ch);
+        cw = Math.max(1, Math.round(right - left));
+        ch = Math.max(1, Math.round(bottom - top));
+
+        outCanvas = document.createElement('canvas');
+        outCanvas.width = cw;
+        outCanvas.height = ch;
+        const oCtx = outCanvas.getContext('2d');
+        if (!oCtx) throw new Error('Canvas unavailable');
+        oCtx.imageSmoothingEnabled = true;
+        oCtx.imageSmoothingQuality = 'high';
+        oCtx.drawImage(rotCanvas, left, top, cw, ch, 0, 0, cw, ch);
+      }
 
       const mime = hasAlpha ? 'image/png' : 'image/jpeg';
       const ext = hasAlpha ? 'png' : 'jpg';
@@ -210,20 +227,55 @@ export const PhotoEditorScreen: React.FC<PhotoEditorScreenProps> = ({
         }}
         onPointerDown={(e) => {
           if (saving) return;
+          activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Ignore pointer capture errors
+          }
+          if (activePointersRef.current.size === 2) {
+            const pts = Array.from(activePointersRef.current.values());
+            const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+            pinchRef.current = { dist: Math.max(10, dist), scale: userScale };
+            dragRef.current = null;
+            return;
+          }
           dragRef.current = {
             downX: e.clientX,
             downY: e.clientY,
             panX: pan.x,
             panY: pan.y,
           };
-          e.currentTarget.setPointerCapture(e.pointerId);
         }}
         onPointerMove={(e) => {
+          if (activePointersRef.current.has(e.pointerId)) {
+            activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          }
+          if (pinchRef.current && activePointersRef.current.size >= 2) {
+            const pts = Array.from(activePointersRef.current.values());
+            const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+            const next = Math.max(1, Math.min(12, pinchRef.current.scale * (dist / pinchRef.current.dist)));
+            setUserScale(next);
+            setPan((p) => clampPan(p.x, p.y, next));
+            setDirty(true);
+            return;
+          }
           const d = dragRef.current;
           if (!d || userScale <= 1.001) return;
           setPan(clampPan(d.panX + (e.clientX - d.downX), d.panY + (e.clientY - d.downY), userScale));
         }}
-        onPointerUp={() => {
+        onPointerUp={(e) => {
+          activePointersRef.current.delete(e.pointerId);
+          if (pinchRef.current && activePointersRef.current.size < 2) {
+            pinchRef.current = null;
+          }
+          dragRef.current = null;
+        }}
+        onPointerCancel={(e) => {
+          activePointersRef.current.delete(e.pointerId);
+          if (activePointersRef.current.size < 2) {
+            pinchRef.current = null;
+          }
           dragRef.current = null;
         }}
       >

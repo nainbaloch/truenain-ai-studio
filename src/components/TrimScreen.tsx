@@ -27,6 +27,7 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const previewIdxRef = useRef<number>(0);
+  const exportCancelledRef = useRef<boolean>(false);
 
   const [duration, setDuration] = useState(video.durationSec || 0);
   const [currentTime, setCurrentTime] = useState(initialPositionSec);
@@ -38,6 +39,12 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
   const [previewing, setPreviewing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportPct, setExportPct] = useState(0);
+
+  useEffect(() => {
+    return () => {
+      exportCancelledRef.current = true;
+    };
+  }, []);
 
   // Preview-all range jump logic (mirrors TrimActivity.previewWatcher)
   useEffect(() => {
@@ -116,22 +123,35 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
     setPreviewing(false);
     setExporting(true);
     setExportPct(0);
+    exportCancelledRef.current = false;
     onToast('MERGE started…');
 
+    let src: HTMLVideoElement | null = null;
+    let rafId = 0;
+
     try {
-      const src = document.createElement('video');
+      src = document.createElement('video');
       src.src = video.url;
       src.playsInline = true;
       src.muted = false;
       src.preload = 'auto';
 
       await new Promise<void>((resolve, reject) => {
-        src.onloadedmetadata = () => resolve();
-        src.onerror = () => reject(new Error('Could not load video for export'));
+        if (!src) return reject(new Error('Video unavailable'));
+        const timer = window.setTimeout(() => reject(new Error('Timed out loading video')), 5000);
+        src.onloadedmetadata = () => {
+          window.clearTimeout(timer);
+          resolve();
+        };
+        src.onerror = () => {
+          window.clearTimeout(timer);
+          reject(new Error('Could not load video for export'));
+        };
       });
 
-      const w = src.videoWidth || 1280;
-      const h = src.videoHeight || 720;
+      const videoEl = src;
+      const w = videoEl.videoWidth || 1280;
+      const h = videoEl.videoHeight || 720;
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
@@ -142,7 +162,7 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
 
       // Try to include original audio stream when supported by browser
       try {
-        const mediaEl = src as HTMLVideoElement & { captureStream?: () => MediaStream };
+        const mediaEl = videoEl as HTMLVideoElement & { captureStream?: () => MediaStream };
         if (typeof mediaEl.captureStream === 'function') {
           const audioStream = mediaEl.captureStream();
           audioStream.getAudioTracks().forEach((track) => stream.addTrack(track));
@@ -174,35 +194,65 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
         };
       });
 
+      const seekSafe = (t: number) =>
+        new Promise<void>((resolve) => {
+          if (Math.abs(videoEl.currentTime - t) < 0.01) {
+            resolve();
+            return;
+          }
+          const onSeeked = () => {
+            videoEl.removeEventListener('seeked', onSeeked);
+            resolve();
+          };
+          videoEl.addEventListener('seeked', onSeeked);
+          videoEl.currentTime = t;
+          window.setTimeout(() => {
+            videoEl.removeEventListener('seeked', onSeeked);
+            resolve();
+          }, 700);
+        });
+
       const totalOutSec = ranges.reduce((sum, r) => sum + Math.max(0, r.endSec - r.startSec), 0);
       let completedSec = 0;
+      let recorderStarted = false;
 
-      recorder.start();
-      recorder.pause();
-
-      let rafId = 0;
       const drawLoop = () => {
-        ctx.drawImage(src, 0, 0, w, h);
+        ctx.drawImage(videoEl, 0, 0, w, h);
         rafId = requestAnimationFrame(drawLoop);
       };
       rafId = requestAnimationFrame(drawLoop);
 
       for (const r of ranges) {
-        await new Promise<void>((resolve) => {
-          src.onseeked = () => resolve();
-          src.currentTime = r.startSec;
-        });
+        if (exportCancelledRef.current) break;
+        await seekSafe(r.startSec);
+        ctx.drawImage(videoEl, 0, 0, w, h);
 
-        recorder.resume();
-        await src.play().catch(() => {});
+        if (!recorderStarted) {
+          recorder.start();
+          recorderStarted = true;
+        } else {
+          recorder.resume();
+        }
+
+        try {
+          await videoEl.play();
+        } catch {
+          videoEl.muted = true;
+          await videoEl.play().catch(() => {});
+        }
 
         await new Promise<void>((resolve) => {
           const check = () => {
-            const curProg = completedSec + Math.max(0, src.currentTime - r.startSec);
+            if (exportCancelledRef.current) {
+              videoEl.pause();
+              resolve();
+              return;
+            }
+            const curProg = completedSec + Math.max(0, videoEl.currentTime - r.startSec);
             setExportPct(Math.min(99, Math.round((curProg / Math.max(0.1, totalOutSec)) * 100)));
-            if (src.currentTime >= r.endSec - 0.02 || src.ended) {
-              src.pause();
-              recorder.pause();
+            if (videoEl.currentTime >= r.endSec - 0.02 || videoEl.ended) {
+              videoEl.pause();
+              if (recorder.state === 'recording') recorder.pause();
               resolve();
               return;
             }
@@ -215,20 +265,31 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
       }
 
       cancelAnimationFrame(rafId);
-      recorder.stop();
-      const blob = await donePromise;
-      src.removeAttribute('src');
-      src.load();
-
-      const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
-      const base = video.name.replace(/\.[^.]+$/, '');
-      downloadBlob(blob, `${base}_merged.${ext}`);
-      setExportPct(100);
-      onToast(`Merged video saved (${ext.toUpperCase()})`);
+      if (recorderStarted && recorder.state !== 'inactive') {
+        recorder.stop();
+        const blob = await donePromise;
+        if (!exportCancelledRef.current) {
+          const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+          const base = video.name.replace(/\.[^.]+$/, '');
+          downloadBlob(blob, `${base}_merged.${ext}`);
+          setExportPct(100);
+          onToast(`Merged video saved (${ext.toUpperCase()})`);
+        }
+      }
     } catch (err) {
-      onToast(`Merge failed: ${err instanceof Error ? err.message : String(err)}`);
+      if (!exportCancelledRef.current) {
+        onToast(`Merge failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
     } finally {
-      setExporting(false);
+      cancelAnimationFrame(rafId);
+      if (src) {
+        src.pause();
+        src.removeAttribute('src');
+        src.load();
+      }
+      if (!exportCancelledRef.current) {
+        setExporting(false);
+      }
     }
   };
 
