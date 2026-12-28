@@ -4,15 +4,18 @@ import {
   Scan,
   Layers,
   Scissors,
+  Image as ImageIcon,
   FolderOpen,
   SlidersHorizontal,
 } from 'lucide-react';
 import { PreferredMode } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface HomeScreenProps {
   videoCount: number;
   onSelectMode: (mode: PreferredMode, openTrim?: boolean) => void;
   onOpenLibrary: () => void;
+  onOpenPhotoEditor: () => void;
   onOpenCustomize: () => void;
 }
 
@@ -61,6 +64,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   videoCount,
   onSelectMode,
   onOpenLibrary,
+  onOpenPhotoEditor,
   onOpenCustomize,
 }) => {
   return (
@@ -117,8 +121,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           />
         </div>
 
-        {/* Full-width Library Card */}
-        <div className="w-full mt-3">
+        {/* Row 3 — Photo Editor & Library */}
+        <div className="grid grid-cols-2 gap-3 w-full mt-3">
+          <CardTile
+            compact
+            icon={<ImageIcon className="w-5 h-5" strokeWidth={2} />}
+            title="PHOTO EDITOR"
+            subtitle="Crop · rotate · save"
+            gradient="linear-gradient(135deg, #6366F1 0%, #4338CA 100%)"
+            onClick={onOpenPhotoEditor}
+          />
           <CardTile
             compact
             icon={<FolderOpen className="w-5 h-5" strokeWidth={2} />}
@@ -144,6 +156,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             borderColor="rgba(255,255,255,0.14)"
             onClick={onOpenCustomize}
           />
+        </div>
+
+        {/* In-App PWA Install Button (auto-hides when already installed) */}
+        <div className="w-full mt-3 empty:hidden">
+          <PWAInstallButton />
         </div>
 
         <p className="mt-6 text-[11px] text-[#9E9E9E] text-center">

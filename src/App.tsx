@@ -29,6 +29,7 @@ import { ExtractorScreen } from './components/ExtractorScreen';
 import { TrimScreen } from './components/TrimScreen';
 import { PhotoEditorScreen } from './components/PhotoEditorScreen';
 import { CustomizeControlsModal } from './components/CustomizeControlsModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 export function App() {
   const [mode, setMode] = useState<AppMode>('home');
@@ -52,6 +53,7 @@ export function App() {
 
   // Photo editor files
   const [photoFiles, setPhotoFiles] = useState<File[]>([]);
+  const [photoReturnMode, setPhotoReturnMode] = useState<'home' | 'library'>('library');
   const photoInputRef = useRef<HTMLInputElement>(null);
   const newVideoInputRef = useRef<HTMLInputElement>(null);
 
@@ -231,6 +233,10 @@ export function App() {
             setPendingOpenTrim(false);
             setMode('library');
           }}
+          onOpenPhotoEditor={() => {
+            setPhotoReturnMode('home');
+            photoInputRef.current?.click();
+          }}
           onOpenCustomize={() => setCustomizeOpen(true)}
         />
       )}
@@ -244,7 +250,10 @@ export function App() {
           onAddFiles={(files) => handleAddFiles(files, false)}
           onOpenVideo={openVideo}
           onRemoveVideo={handleRemoveVideo}
-          onOpenPhotoPicker={() => photoInputRef.current?.click()}
+          onOpenPhotoPicker={() => {
+            setPhotoReturnMode('library');
+            photoInputRef.current?.click();
+          }}
           onBackHome={() => {
             setPendingOpenTrim(false);
             setMode('home');
@@ -360,7 +369,10 @@ export function App() {
           video={currentVideo}
           gradePreset={gradePreset}
           customColor={customColor}
-          onOpenPhotoPicker={() => photoInputRef.current?.click()}
+          onOpenPhotoPicker={() => {
+            setPhotoReturnMode('library');
+            photoInputRef.current?.click();
+          }}
           onBackToLibrary={() => {
             setPreferredMode('extractor');
             setMode('library');
@@ -382,7 +394,7 @@ export function App() {
       {mode === 'photo' && photoFiles.length > 0 && (
         <PhotoEditorScreen
           files={photoFiles}
-          onClose={() => setMode('library')}
+          onClose={() => setMode(photoReturnMode)}
           onToast={showToast}
         />
       )}
@@ -398,6 +410,9 @@ export function App() {
         }}
         onClose={() => setCustomizeOpen(false)}
       />
+
+      {/* Offline status indicator */}
+      <OfflineIndicator />
 
       {/* Toast notification */}
       {toast && (

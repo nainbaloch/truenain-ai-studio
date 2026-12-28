@@ -200,27 +200,27 @@ export const PhotoEditorScreen: React.FC<PhotoEditorScreenProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-[#121212] flex flex-col select-none">
-      {/* Top Bar */}
-      <div className="absolute top-0 inset-x-0 z-20 flex items-center gap-3 px-4 py-3 bg-black/50 backdrop-blur-sm">
+      {/* Top Bar (outside stage so it never overlaps the photo) */}
+      <div className="shrink-0 z-20 flex items-center gap-3 px-3 py-2 bg-[#0D1016] border-b border-white/10">
         <button
           type="button"
           onClick={onClose}
-          className="w-10 h-10 rounded-full hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+          className="w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center text-white cursor-pointer shrink-0"
         >
           <X className="w-5 h-5" />
         </button>
         <p className="flex-1 truncate text-sm font-bold text-white">
           {currentFile?.name ?? 'Photo Editor'}
         </p>
-        <span className="text-xs font-mono-tabular text-white/75">
+        <span className="text-xs font-mono-tabular text-white/75 shrink-0">
           {index + 1} / {files.length}
         </span>
       </div>
 
-      {/* Interactive Image Stage */}
+      {/* Interactive Image Stage (unobstructed between header and toolbar) */}
       <div
         ref={stageRef}
-        className="flex-1 relative overflow-hidden flex items-center justify-center touch-none cursor-grab active:cursor-grabbing"
+        className="flex-1 min-h-0 relative overflow-hidden flex items-center justify-center bg-[#0B0F14] touch-none cursor-grab active:cursor-grabbing"
         onDoubleClick={resetView}
         onWheel={(e) => {
           zoomBy(e.deltaY < 0 ? 1.2 : 1 / 1.2);
@@ -302,55 +302,62 @@ export const PhotoEditorScreen: React.FC<PhotoEditorScreenProps> = ({
         )}
       </div>
 
-      {/* Bottom Controls */}
-      <div className="absolute bottom-0 inset-x-0 z-20 px-4 py-4 bg-black/55 backdrop-blur-sm flex flex-col gap-3">
-        <div className="flex items-center justify-center gap-3">
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => rotate(-1)}
-            title="Rotate left 90°"
-            className="glass-btn w-12 h-12 rounded-2xl flex items-center justify-center text-white cursor-pointer"
-          >
-            <RotateCcw className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => zoomBy(0.8)}
-            title="Zoom out"
-            className="glass-btn w-12 h-12 rounded-2xl flex items-center justify-center text-white cursor-pointer"
-          >
-            <ZoomOut className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => zoomBy(1.25)}
-            title="Zoom in"
-            className="glass-btn w-12 h-12 rounded-2xl flex items-center justify-center text-white cursor-pointer"
-          >
-            <ZoomIn className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => rotate(1)}
-            title="Rotate right 90°"
-            className="glass-btn w-12 h-12 rounded-2xl flex items-center justify-center text-white cursor-pointer"
-          >
-            <RotateCw className="w-5 h-5" />
-          </button>
-        </div>
+      {/* Compact Bottom Toolbar (outside stage so it never covers the photo) */}
+      <div className="shrink-0 z-20 px-3 py-2.5 bg-[#0D1016] border-t border-white/10 flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-center gap-2 max-w-[640px] w-full mx-auto">
+          {/* Rotate & Zoom cluster */}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => rotate(-1)}
+              title="Rotate left 90°"
+              className="glass-btn w-10 h-10 rounded-xl flex items-center justify-center text-white cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => zoomBy(0.8)}
+              title="Zoom out"
+              className="glass-btn w-10 h-10 rounded-xl flex items-center justify-center text-white cursor-pointer"
+            >
+              <ZoomOut className="w-4 h-4" />
+            </button>
+            <span className="min-w-[44px] text-center text-[11px] font-mono-tabular font-semibold text-white/85">
+              {userScale.toFixed(1)}×
+            </span>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => zoomBy(1.25)}
+              title="Zoom in"
+              className="glass-btn w-10 h-10 rounded-xl flex items-center justify-center text-white cursor-pointer"
+            >
+              <ZoomIn className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => rotate(1)}
+              title="Rotate right 90°"
+              className="glass-btn w-10 h-10 rounded-xl flex items-center justify-center text-white cursor-pointer"
+            >
+              <RotateCw className="w-4 h-4" />
+            </button>
+          </div>
 
-        <div className="flex items-center justify-between max-w-[420px] w-full mx-auto">
-          <div className="flex items-center gap-2">
+          <div className="hidden sm:block w-px h-6 bg-white/15 mx-1" />
+
+          {/* Navigation & Save cluster */}
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               disabled={index === 0 || saving}
               onClick={() => goTo(-1)}
               title="Previous photo"
-              className="glass-btn w-11 h-11 rounded-xl flex items-center justify-center text-white disabled:opacity-35 cursor-pointer"
+              className="glass-btn w-10 h-10 rounded-xl flex items-center justify-center text-white disabled:opacity-35 cursor-pointer"
             >
               <ChevronLeft className="w-5 h-5" />
             </button>
@@ -359,19 +366,16 @@ export const PhotoEditorScreen: React.FC<PhotoEditorScreenProps> = ({
               disabled={saving}
               onClick={resetView}
               title="Reset"
-              className="glass-btn w-11 h-11 rounded-xl flex items-center justify-center text-white cursor-pointer"
+              className="glass-btn w-10 h-10 rounded-xl flex items-center justify-center text-white cursor-pointer"
             >
               <RefreshCw className="w-4 h-4" />
             </button>
-          </div>
-
-          <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={saving}
               onClick={saveImage}
               title="Save edited photo"
-              className="px-4 h-11 rounded-xl bg-[#0076D6] hover:bg-[#31A8FF] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="px-4 h-10 rounded-xl bg-[#0076D6] hover:bg-[#31A8FF] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Save className="w-4 h-4" />
               {saving ? 'Saving…' : 'Save'}
@@ -381,16 +385,12 @@ export const PhotoEditorScreen: React.FC<PhotoEditorScreenProps> = ({
               disabled={index >= files.length - 1 || saving}
               onClick={() => goTo(1)}
               title="Next photo"
-              className="glass-btn w-11 h-11 rounded-xl flex items-center justify-center text-white disabled:opacity-35 cursor-pointer"
+              className="glass-btn w-10 h-10 rounded-xl flex items-center justify-center text-white disabled:opacity-35 cursor-pointer"
             >
               <ChevronRight className="w-5 h-5" />
             </button>
           </div>
         </div>
-
-        <p className="text-center text-[11px] text-white/55">
-          Scroll to zoom · Drag to pan · Double-click to reset · Save exports visible crop
-        </p>
       </div>
     </div>
   );
