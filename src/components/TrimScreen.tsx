@@ -150,49 +150,9 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
       });
 
       const videoEl = src;
-      const w = videoEl.videoWidth || 1280;
-      const h = videoEl.videoHeight || 720;
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Canvas unavailable');
-
-      const stream = canvas.captureStream(30);
-
-      // Try to include original audio stream when supported by browser
-      try {
-        const mediaEl = videoEl as HTMLVideoElement & { captureStream?: () => MediaStream };
-        if (typeof mediaEl.captureStream === 'function') {
-          const audioStream = mediaEl.captureStream();
-          audioStream.getAudioTracks().forEach((track) => stream.addTrack(track));
-        }
-      } catch {
-        // Proceed video-only if audio track capture is blocked
-      }
-
-      const preferredTypes = [
-        'video/webm;codecs=vp9,opus',
-        'video/webm;codecs=vp8,opus',
-        'video/webm',
-        'video/mp4',
-      ];
-      const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
-      const recorder = new MediaRecorder(
-        stream,
-        mimeType ? { mimeType, videoBitsPerSecond: 6_000_000 } : undefined,
-      );
-
-      const chunks: BlobPart[] = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunks.push(ev.data);
-      };
-
-      const donePromise = new Promise<Blob>((resolve) => {
-        recorder.onstop = () => {
-          resolve(new Blob(chunks, { type: mimeType || 'video/webm' }));
-        };
-      });
+      // Ensure even dimensions required by YUV420p encoders (avoids chroma shift/green bars)
+      const w = Math.max(2, (videoEl.videoWidth || 1280) & ~1);
+      const h = Math.max(2, (videoEl.videoHeight || 720) & ~1);
 
       const seekSafe = (t: number) =>
         new Promise<void>((resolve) => {
@@ -212,20 +172,112 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
           }, 700);
         });
 
+      // Seek to the first range so the decoder has a real frame ready before capture
+      await seekSafe(ranges[0].startSec);
+
+      // Prefer direct video captureStream() to preserve original color matrix / range
+      // without double YUV -> RGB -> YUV canvas conversion (major cause of bad/washed colors).
+      let stream: MediaStream | null = null;
+      let usingCanvasFallback = false;
+      let canvasCtx: CanvasRenderingContext2D | null = null;
+
+      try {
+        const mediaEl = videoEl as HTMLVideoElement & {
+          captureStream?: () => MediaStream;
+          mozCaptureStream?: () => MediaStream;
+        };
+        const fn =
+          typeof mediaEl.captureStream === 'function'
+            ? () => mediaEl.captureStream!()
+            : typeof mediaEl.mozCaptureStream === 'function'
+              ? () => mediaEl.mozCaptureStream!()
+              : null;
+        if (fn) {
+          const direct = fn();
+          if (direct && direct.getVideoTracks().length > 0) {
+            stream = direct;
+          }
+        }
+      } catch {
+        // Fall through to hardened canvas capture
+      }
+
+      if (!stream) {
+        usingCanvasFallback = true;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { alpha: false, colorSpace: 'srgb' });
+        if (!ctx) throw new Error('Canvas unavailable');
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, w, h);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        canvasCtx = ctx;
+        stream = canvas.captureStream(30);
+      }
+
+      const hasAudio = stream.getAudioTracks().length > 0;
+      const preferredTypes = hasAudio
+        ? [
+            'video/mp4;codecs=avc1.640028,mp4a.40.2',
+            'video/mp4;codecs=avc1.4D4028,mp4a.40.2',
+            'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+            'video/mp4',
+            'video/webm;codecs=vp9,opus',
+            'video/webm;codecs=vp8,opus',
+            'video/webm',
+          ]
+        : [
+            'video/mp4;codecs=avc1.640028',
+            'video/mp4;codecs=avc1.4D4028',
+            'video/mp4;codecs=avc1.42E01E',
+            'video/mp4',
+            'video/webm;codecs=vp9',
+            'video/webm;codecs=vp8',
+            'video/webm',
+          ];
+
+      const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
+      // Scale bitrate to resolution (8 Mbps min, up to 24 Mbps for 2K/4K) to avoid color banding
+      const videoBitsPerSecond = Math.min(24_000_000, Math.max(8_000_000, Math.round(w * h * 6)));
+      const recorder = new MediaRecorder(
+        stream,
+        mimeType ? { mimeType, videoBitsPerSecond } : { videoBitsPerSecond },
+      );
+
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      const donePromise = new Promise<Blob>((resolve) => {
+        recorder.onstop = () => {
+          resolve(new Blob(chunks, { type: mimeType || 'video/webm' }));
+        };
+      });
+
       const totalOutSec = ranges.reduce((sum, r) => sum + Math.max(0, r.endSec - r.startSec), 0);
       let completedSec = 0;
       let recorderStarted = false;
 
-      const drawLoop = () => {
-        ctx.drawImage(videoEl, 0, 0, w, h);
+      if (usingCanvasFallback && canvasCtx) {
+        const ctx = canvasCtx;
+        const drawLoop = () => {
+          if (videoEl.readyState >= 2) {
+            ctx.drawImage(videoEl, 0, 0, w, h);
+          }
+          rafId = requestAnimationFrame(drawLoop);
+        };
         rafId = requestAnimationFrame(drawLoop);
-      };
-      rafId = requestAnimationFrame(drawLoop);
+      }
 
       for (const r of ranges) {
         if (exportCancelledRef.current) break;
         await seekSafe(r.startSec);
-        ctx.drawImage(videoEl, 0, 0, w, h);
+        if (usingCanvasFallback && canvasCtx && videoEl.readyState >= 2) {
+          canvasCtx.drawImage(videoEl, 0, 0, w, h);
+        }
 
         if (!recorderStarted) {
           recorder.start();

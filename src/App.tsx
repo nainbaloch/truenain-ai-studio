@@ -80,6 +80,97 @@ export function App() {
     };
   }, []);
 
+  // Sync in-app screen state with browser/Android WebView history so Back button
+  // navigates screen-by-screen instead of exiting the app (e.g. after a video ends).
+  const historyInitRef = useRef(false);
+  const historyDepthRef = useRef(0);
+  const fromPopStateRef = useRef(false);
+  const pendingIgnoresRef = useRef(0);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const photoReturnRef = useRef(photoReturnMode);
+  photoReturnRef.current = photoReturnMode;
+  const customizeOpenRef = useRef(customizeOpen);
+  customizeOpenRef.current = customizeOpen;
+
+  const getModeDepth = useCallback((m: AppMode, photoRet: 'home' | 'library'): number => {
+    if (m === 'home') return 0;
+    if (m === 'library') return 1;
+    if (m === 'photo') return photoRet === 'library' ? 2 : 1;
+    if (m === 'trim') return 3;
+    return 2; // player, frame, extractor
+  }, []);
+
+  useEffect(() => {
+    const targetDepth = getModeDepth(mode, photoReturnMode);
+    if (!historyInitRef.current) {
+      historyInitRef.current = true;
+      historyDepthRef.current = targetDepth;
+      window.history.replaceState({ tnMode: mode, tnDepth: targetDepth }, '');
+      return;
+    }
+    if (fromPopStateRef.current) {
+      fromPopStateRef.current = false;
+      return;
+    }
+    const curDepth = historyDepthRef.current;
+    if (targetDepth > curDepth) {
+      for (let d = curDepth + 1; d <= targetDepth; d++) {
+        window.history.pushState({ tnMode: mode, tnDepth: d }, '');
+      }
+      historyDepthRef.current = targetDepth;
+    } else if (targetDepth < curDepth) {
+      pendingIgnoresRef.current += 1;
+      const delta = targetDepth - curDepth;
+      historyDepthRef.current = targetDepth;
+      window.history.go(delta);
+    } else {
+      // Same depth (e.g. player <-> frame switch): replace so Back goes to Library
+      window.history.replaceState({ tnMode: mode, tnDepth: targetDepth }, '');
+    }
+  }, [mode, photoReturnMode, getModeDepth]);
+
+  useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      if (pendingIgnoresRef.current > 0) {
+        pendingIgnoresRef.current -= 1;
+        return;
+      }
+
+      if (customizeOpenRef.current) {
+        setCustomizeOpen(false);
+        const curDepth = historyDepthRef.current;
+        window.history.pushState({ tnMode: modeRef.current, tnDepth: curDepth }, '');
+        return;
+      }
+
+      const stateDepth =
+        typeof (e.state as { tnDepth?: unknown } | null)?.tnDepth === 'number'
+          ? (e.state as { tnDepth: number }).tnDepth
+          : Math.max(0, historyDepthRef.current - 1);
+      historyDepthRef.current = stateDepth;
+
+      const cur = modeRef.current;
+      if (cur === 'trim') {
+        fromPopStateRef.current = true;
+        setMode('player');
+      } else if (cur === 'player' || cur === 'frame' || cur === 'extractor') {
+        fromPopStateRef.current = true;
+        setMode('library');
+      } else if (cur === 'photo') {
+        fromPopStateRef.current = true;
+        setMode(photoReturnRef.current);
+      } else if (cur === 'library') {
+        fromPopStateRef.current = true;
+        setPendingOpenTrim(false);
+        setMode('home');
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   const currentVideo = videos.find((v) => v.id === currentVideoId) ?? null;
 
   const hasPrev = stepLibraryOrder(videos, currentVideoId, -1) >= 0;
