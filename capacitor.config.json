@@ -1,0 +1,12 @@
+{
+  "appId": "com.truenain.app",
+  "appName": "TRUE NAIN",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#0B0F14",
+    "allowMixedContent": false
+  }
+}
