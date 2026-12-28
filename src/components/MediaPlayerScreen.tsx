@@ -765,7 +765,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
     <div
       ref={containerRef}
       onWheel={handleWheel}
-      className="relative w-full h-screen bg-black overflow-hidden select-none"
+      className="relative w-full h-dvh bg-black overflow-hidden select-none"
     >
       {/* Video stage */}
       <div
@@ -886,7 +886,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
 
       {/* Top Bar */}
       <div
-        className={`absolute top-0 inset-x-0 z-30 flex items-center gap-2 px-3 py-2.5 transition-opacity duration-200 ${
+        className={`absolute top-0 inset-x-0 z-30 flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 transition-opacity duration-200 ${
           controlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
       >
@@ -895,23 +895,23 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
             type="button"
             onClick={() => onBack(currentTime)}
             aria-label="Back"
-            className="glass-btn w-10 h-10 rounded-xl flex items-center justify-center text-white cursor-pointer shrink-0"
+            className="glass-btn w-8 h-8 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-white cursor-pointer shrink-0"
           >
-            <ChevronLeft className="w-5 h-5" />
+            <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         )}
 
-        <p className="flex-1 min-w-0 truncate text-[13px] font-semibold text-white drop-shadow px-1">
+        <p className="flex-1 min-w-0 truncate text-[12px] sm:text-[13px] font-semibold text-white drop-shadow px-0.5 sm:px-1">
           {video.name}
         </p>
 
-        <div className="relative glass-pill rounded-[20px] p-1 flex items-center gap-1 shrink-0">
+        <div className="relative glass-pill rounded-[18px] sm:rounded-[20px] p-0.5 sm:p-1 flex items-center gap-0.5 sm:gap-1 shrink-0">
           {controlEnabled('player_fullscreen') && (
             <button
               type="button"
               onClick={toggleFullscreen}
               title="Fullscreen"
-              className="w-9 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
             >
               {fullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
             </button>
@@ -924,7 +924,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                 setFineRot(0);
               }}
               title="Rotate 90°"
-              className="w-9 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
             >
               <RotateCw className="w-4 h-4" />
             </button>
@@ -940,7 +940,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                 });
               }}
               title="Fine rotate 360"
-              className={`w-9 h-9 rounded-xl flex items-center justify-center text-[11px] font-mono-tabular font-bold cursor-pointer ${
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center text-[10px] sm:text-[11px] font-mono-tabular font-bold cursor-pointer ${
                 fineRotateMode ? 'bg-[#31A8FF] text-[#0B1220]' : 'hover:bg-white/15 text-white'
               }`}
             >
@@ -956,7 +956,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                 setMenuOpen((v) => !v);
               }}
               title="Menu"
-              className="w-9 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
             >
               <MoreVertical className="w-4 h-4" />
             </button>
@@ -1015,7 +1015,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
 
       {/* Bottom Controls */}
       <div
-        className={`absolute bottom-0 inset-x-0 z-30 px-2 sm:px-3 pb-2 pt-1 flex flex-col gap-1.5 transition-opacity duration-200 ${
+        className={`absolute bottom-0 inset-x-0 z-30 px-1.5 sm:px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1 flex flex-col gap-1.5 transition-opacity duration-200 ${
           controlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
       >
@@ -1044,16 +1044,16 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
           </span>
         </div>
 
-        {/* Unified bottom bar: [Frame, Shot]  [⏮ ⏪ ▶/⏸ ⏩ ⏭]  [− + 1.0x 🎨] */}
-        <div className="flex items-center justify-between gap-1 sm:gap-2">
+        {/* Unified bottom bar: [Frame, Shot]  [⏮ ⏪ ▶/⏸ ⏩ ⏭]  [− + 1x 🎨] */}
+        <div className="flex items-center justify-between gap-1 sm:gap-2 flex-nowrap">
           {/* Left pill: Frame mode & Screenshot */}
-          <div className="glass-pill rounded-[18px] p-0.5 sm:p-1 flex items-center gap-0.5 sm:gap-1 shrink-0">
+          <div className="glass-pill rounded-[16px] sm:rounded-[18px] p-0.5 sm:p-1 flex items-center gap-0.5 sm:gap-1 shrink-0">
             {controlEnabled('player_frame') && (
               <button
                 type="button"
                 onClick={() => onSwitchToFrame(currentTime)}
                 title="Frame mode"
-                className="w-7 h-7 sm:w-9 sm:h-8 rounded-xl hover:bg-white/15 flex items-center justify-center text-[#00E5C8] cursor-pointer"
+                className="w-[26px] h-7 sm:w-9 sm:h-8 rounded-lg sm:rounded-xl hover:bg-white/15 flex items-center justify-center text-[#00E5C8] cursor-pointer"
               >
                 <Scan className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </button>
@@ -1063,7 +1063,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                 type="button"
                 onClick={saveScreenshot}
                 title="Save screenshot"
-                className="w-7 h-7 sm:w-9 sm:h-8 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+                className="w-[26px] h-7 sm:w-9 sm:h-8 rounded-lg sm:rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
               >
                 <Camera className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </button>
@@ -1078,25 +1078,25 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                 disabled={!hasPrev}
                 onClick={onPrevVideo}
                 title="Previous video"
-                className="glass-btn w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white disabled:opacity-35 cursor-pointer"
+                className="glass-btn w-[26px] h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white disabled:opacity-35 cursor-pointer"
               >
-                <SkipBack className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <SkipBack className="w-3 h-3 sm:w-4 sm:h-4" />
               </button>
             )}
             <button
               type="button"
               onClick={() => seekBy(-5, true)}
               title="Rewind 5s"
-              className="glass-btn w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white cursor-pointer"
+              className="glass-btn w-[26px] h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white cursor-pointer"
             >
-              <Rewind className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              <Rewind className="w-3 h-3 sm:w-4 sm:h-4" />
             </button>
             {controlEnabled('player_play') && (
               <button
                 type="button"
                 onClick={togglePlay}
                 title={playing ? 'Pause' : 'Play'}
-                className="glass-btn w-9 h-9 sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-white cursor-pointer border-white/30"
+                className="glass-btn w-[34px] h-[34px] sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-white cursor-pointer border-white/30"
               >
                 {playing ? (
                   <Pause className="w-4 h-4 sm:w-5 sm:h-5 fill-white" />
@@ -1109,9 +1109,9 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
               type="button"
               onClick={() => seekBy(5, true)}
               title="Forward 5s"
-              className="glass-btn w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white cursor-pointer"
+              className="glass-btn w-[26px] h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white cursor-pointer"
             >
-              <FastForward className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              <FastForward className="w-3 h-3 sm:w-4 sm:h-4" />
             </button>
             {controlEnabled('player_next') && (
               <button
@@ -1119,15 +1119,15 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                 disabled={!hasNext}
                 onClick={onNextVideo}
                 title="Next video"
-                className="glass-btn w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white disabled:opacity-35 cursor-pointer"
+                className="glass-btn w-[26px] h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white disabled:opacity-35 cursor-pointer"
               >
-                <SkipForward className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <SkipForward className="w-3 h-3 sm:w-4 sm:h-4" />
               </button>
             )}
           </div>
 
           {/* Right pill: Zoom, Speed & Look */}
-          <div className="relative glass-pill rounded-[18px] p-0.5 sm:p-1 flex items-center gap-0.5 sm:gap-1 shrink-0">
+          <div className="relative glass-pill rounded-[16px] sm:rounded-[18px] p-0.5 sm:p-1 flex items-center gap-0.5 sm:gap-1 shrink-0">
             {controlEnabled('player_zoomout') && (
               <button
                 type="button"
@@ -1137,9 +1137,9 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                   setPan((p) => clampPan(p.x, p.y, nz, totalRot, displayMode));
                 }}
                 title="Zoom out"
-                className="w-6 h-7 sm:w-8 sm:h-8 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+                className="w-6 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
               >
-                <Minus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <Minus className="w-3 h-3 sm:w-4 sm:h-4" />
               </button>
             )}
             {controlEnabled('player_zoomin') && (
@@ -1151,9 +1151,9 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                   setPan((p) => clampPan(p.x, p.y, nz, totalRot, displayMode));
                 }}
                 title="Zoom in"
-                className="w-6 h-7 sm:w-8 sm:h-8 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+                className="w-6 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <Plus className="w-3 h-3 sm:w-4 sm:h-4" />
               </button>
             )}
 
@@ -1163,9 +1163,14 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                 setLookMenuOpen(false);
                 setSpeedMenuOpen((v) => !v);
               }}
-              className="px-1 sm:px-2 h-7 sm:h-8 rounded-xl hover:bg-white/15 text-[11px] sm:text-[12px] font-mono-tabular font-semibold text-white cursor-pointer whitespace-nowrap"
+              className="px-1 sm:px-2 h-7 sm:h-8 rounded-lg sm:rounded-xl hover:bg-white/15 text-[10px] sm:text-[12px] font-mono-tabular font-semibold text-white cursor-pointer whitespace-nowrap"
             >
-              {formatSpeed(PLAYBACK_SPEEDS[speedIndex])}
+              <span className="sm:hidden">
+                {formatSpeed(PLAYBACK_SPEEDS[speedIndex]).replace(/\.00x$/, 'x').replace(/(\.\d)0x$/, '$1x')}
+              </span>
+              <span className="hidden sm:inline">
+                {formatSpeed(PLAYBACK_SPEEDS[speedIndex])}
+              </span>
             </button>
 
             <button
@@ -1175,13 +1180,13 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                 setLookMenuOpen((v) => !v);
               }}
               title="Quality look"
-              className={`w-6 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center cursor-pointer ${
+              className={`w-6 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl flex items-center justify-center cursor-pointer ${
                 customColor || gradePreset > 0
                   ? 'bg-[#31A8FF]/25 text-[#31A8FF]'
                   : 'hover:bg-white/15 text-white'
               }`}
             >
-              <Palette className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              <Palette className="w-3 h-3 sm:w-4 sm:h-4" />
             </button>
 
             {/* Speed popup */}

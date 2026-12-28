@@ -201,7 +201,7 @@ export const PhotoEditorScreen: React.FC<PhotoEditorScreenProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-[#121212] flex flex-col select-none">
       {/* Top Bar (outside stage so it never overlaps the photo) */}
-      <div className="shrink-0 z-20 flex items-center gap-3 px-3 py-2 bg-[#0D1016] border-b border-white/10">
+      <div className="shrink-0 z-20 flex items-center gap-3 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 bg-[#0D1016] border-b border-white/10">
         <button
           type="button"
           onClick={onClose}
@@ -303,7 +303,7 @@ export const PhotoEditorScreen: React.FC<PhotoEditorScreenProps> = ({
       </div>
 
       {/* Compact Bottom Toolbar (outside stage so it never covers the photo) */}
-      <div className="shrink-0 z-20 px-3 py-2.5 bg-[#0D1016] border-t border-white/10 flex flex-col gap-2">
+      <div className="shrink-0 z-20 px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] bg-[#0D1016] border-t border-white/10 flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-center gap-2 max-w-[640px] w-full mx-auto">
           {/* Rotate & Zoom cluster */}
           <div className="flex items-center gap-1.5">

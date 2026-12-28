@@ -44,16 +44,16 @@ function CardTile({
       onClick={onClick}
       style={{ background: gradient, borderColor }}
       className={`group relative w-full rounded-[20px] border text-white transition-all duration-150 hover:brightness-110 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#31A8FF] flex flex-col items-center justify-center cursor-pointer shadow-lg ${
-        compact ? 'min-h-[76px] px-4 py-3' : 'min-h-[126px] px-4 py-5'
+        compact ? 'min-h-[76px] px-2.5 sm:px-4 py-3' : 'min-h-[120px] sm:min-h-[126px] px-2.5 sm:px-4 py-4 sm:py-5'
       }`}
     >
       <div className="mb-1.5 transition-transform duration-150 group-hover:scale-105">
         {icon}
       </div>
-      <span className="text-[14px] font-semibold tracking-[0.04em] leading-tight whitespace-nowrap">
+      <span className="text-[12.5px] sm:text-[14px] font-semibold tracking-[0.03em] sm:tracking-[0.04em] leading-tight whitespace-nowrap">
         {title}
       </span>
-      <span className="mt-1 text-[11px] text-white/75 leading-tight whitespace-nowrap">
+      <span className="mt-1 text-[10.5px] sm:text-[11px] text-white/75 leading-tight whitespace-nowrap">
         {subtitle}
       </span>
     </button>

@@ -326,9 +326,10 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
   );
 
   // Auto-play + long-press 2x engine:
-  // - Slow manual FPS (<= 15 fps, not holding 2x): exact listener-before-seek frame-by-frame step
-  // - AUTO / high FPS / 2x hold boost: sequential hardware decode + requestVideoFrameCallback
-  //   rendering every single decoded frame smoothly onto displayCanvas without GOP-seek freezes
+  // - Normal Play (autoPlaying): ALWAYS deterministic frame-by-frame stepping (no vid.play())
+  //   so every single frame (F N -> F N+1 -> F N+2...) is decoded, drawn, and never skipped
+  // - Long-press holdBoost on stage: temporary smooth 2.0x YouTube-style preview stream;
+  //   releasing stops on the exact decoded frame (or resumes frame-by-frame if autoPlaying)
   useEffect(() => {
     const active = autoPlaying || holdBoost;
     if (!active) {
@@ -345,9 +346,8 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
     if (!vid) return;
 
     let cancelled = false;
-    const useSequentialStream = holdBoost || manualFps === 0 || manualFps > 15;
 
-    if (useSequentialStream) {
+    if (holdBoost) {
       const startSec = Math.min(
         Math.max(0, (duration || vid.duration || 0) - 0.001),
         Math.max(0, frameIndexRef.current / sourceFps),
@@ -356,15 +356,10 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
         vid.currentTime = startSec;
       }
 
-      const targetRate = holdBoost
-        ? 2.0
-        : manualFps > 0
-          ? Math.max(0.25, Math.min(4.0, manualFps / sourceFps))
-          : 1.0;
       try {
-        vid.playbackRate = targetRate;
+        vid.playbackRate = 2.0;
       } catch {
-        vid.playbackRate = Math.max(0.0625, Math.min(4.0, targetRate));
+        vid.playbackRate = 2.0;
       }
 
       let rvfcId: number | null = null;
@@ -422,7 +417,8 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
       };
     }
 
-    // Slow deterministic step loop (1, 2, 5, 10, 15 FPS)
+    // Strict frame-by-frame step loop for ALL Frame Mode Play rates (AUTO & manual FPS)
+    vid.pause();
     const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, effectiveFps)));
 
     const seekAndCapture = (targetIdx: number) =>
@@ -469,7 +465,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
       cancelled = true;
       if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
     };
-  }, [autoPlaying, holdBoost, manualFps, effectiveFps, sourceFps, totalFrames, duration]);
+  }, [autoPlaying, holdBoost, effectiveFps, sourceFps, totalFrames, duration]);
 
   const holdDelayRef = useRef<number | null>(null);
 
@@ -866,7 +862,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
     <div
       ref={containerRef}
       onWheel={handleWheel}
-      className="relative w-full h-screen bg-[#0B0F14] overflow-hidden select-none"
+      className="relative w-full h-dvh bg-[#0B0F14] overflow-hidden select-none"
     >
       {/* Hidden source video decoder */}
       <video
@@ -966,7 +962,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
 
       {/* Top Bar */}
       <div
-        className={`absolute top-0 inset-x-0 z-30 flex items-center gap-2 px-3 py-2.5 bg-gradient-to-b from-black/75 to-transparent transition-opacity duration-200 ${
+        className={`absolute top-0 inset-x-0 z-30 flex items-center gap-1 sm:gap-2 px-2 sm:px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 bg-gradient-to-b from-black/75 to-transparent transition-opacity duration-200 ${
           controlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
       >
@@ -975,9 +971,9 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
             type="button"
             onClick={() => onBack(currentPtsSec)}
             aria-label="Back"
-            className="glass-btn w-10 h-10 rounded-xl flex items-center justify-center text-white cursor-pointer shrink-0"
+            className="glass-btn w-8 h-8 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-white cursor-pointer shrink-0"
           >
-            <ChevronLeft className="w-5 h-5" />
+            <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
         )}
         {controlEnabled('frame_prev') && (
@@ -986,9 +982,9 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
             disabled={!hasPrev}
             onClick={onPrevVideo}
             title="Previous video"
-            className="glass-btn w-9 h-10 rounded-xl flex items-center justify-center text-white disabled:opacity-35 cursor-pointer shrink-0"
+            className="glass-btn w-7 h-8 sm:w-9 sm:h-10 rounded-xl flex items-center justify-center text-white disabled:opacity-35 cursor-pointer shrink-0"
           >
-            <SkipBack className="w-4 h-4" />
+            <SkipBack className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </button>
         )}
         {controlEnabled('frame_next') && (
@@ -997,25 +993,25 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
             disabled={!hasNext}
             onClick={onNextVideo}
             title="Next video"
-            className="glass-btn w-9 h-10 rounded-xl flex items-center justify-center text-white disabled:opacity-35 cursor-pointer shrink-0"
+            className="glass-btn w-7 h-8 sm:w-9 sm:h-10 rounded-xl flex items-center justify-center text-white disabled:opacity-35 cursor-pointer shrink-0"
           >
-            <SkipForward className="w-4 h-4" />
+            <SkipForward className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </button>
         )}
 
-        <p className="flex-1 min-w-0 truncate text-[13px] font-semibold text-white drop-shadow px-1">
+        <p className="flex-1 min-w-0 truncate text-[12px] sm:text-[13px] font-semibold text-white drop-shadow px-0.5 sm:px-1">
           {video.name}
         </p>
 
-        <div className="relative glass-pill rounded-[20px] p-1 flex items-center gap-1 shrink-0">
+        <div className="relative glass-pill rounded-[16px] sm:rounded-[20px] p-0.5 sm:p-1 flex items-center gap-0.5 sm:gap-1 shrink-0">
           {controlEnabled('frame_fullscreen') && (
             <button
               type="button"
               onClick={toggleFullscreen}
               title="Fullscreen"
-              className="w-9 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+              className="w-7 h-8 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
             >
-              {fullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              {fullscreen ? <Minimize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Maximize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
             </button>
           )}
           <button
@@ -1025,22 +1021,22 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
               setLookMenuOpen((v) => !v);
             }}
             title="Quality look"
-            className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer ${
+            className={`w-7 h-8 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl flex items-center justify-center cursor-pointer ${
               customColor || gradePreset > 0
                 ? 'bg-[#00E5C8]/25 text-[#00E5C8]'
                 : 'hover:bg-white/15 text-white'
             }`}
           >
-            <Palette className="w-4 h-4" />
+            <Palette className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </button>
           {controlEnabled('frame_rotate') && (
             <button
               type="button"
               onClick={() => setRot90((r) => (r + 90) % 360)}
               title="Rotate 90°"
-              className="w-9 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+              className="w-7 h-8 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
             >
-              <RotateCw className="w-4 h-4" />
+              <RotateCw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
           )}
           {controlEnabled('frame_fine360') && (
@@ -1054,7 +1050,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
                 });
               }}
               title="Fine rotate 360"
-              className={`w-9 h-9 rounded-xl flex items-center justify-center text-[11px] font-mono-tabular font-bold cursor-pointer ${
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl flex items-center justify-center text-[10px] sm:text-[11px] font-mono-tabular font-bold cursor-pointer ${
                 fineRotateMode ? 'bg-[#00E5C8] text-[#0B1220]' : 'hover:bg-white/15 text-white'
               }`}
             >
@@ -1069,9 +1065,9 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
                 setMenuOpen((v) => !v);
               }}
               title="Menu"
-              className="w-9 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+              className="w-7 h-8 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
             >
-              <MoreVertical className="w-4 h-4" />
+              <MoreVertical className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
           )}
 
@@ -1168,12 +1164,12 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
 
       {/* Bottom Panel */}
       <div
-        className={`absolute bottom-0 inset-x-0 z-30 px-3 pb-3 pt-4 bg-gradient-to-t from-black/85 to-transparent flex flex-col gap-2 transition-opacity duration-200 ${
+        className={`absolute bottom-0 inset-x-0 z-30 px-2 sm:px-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-3 bg-gradient-to-t from-black/85 to-transparent flex flex-col gap-1.5 sm:gap-2 transition-opacity duration-200 ${
           controlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
       >
         {/* Info line */}
-        <p className="text-[11px] font-mono-tabular font-semibold text-[#00E5C8] drop-shadow px-1 truncate">
+        <p className="text-[10.5px] sm:text-[11px] font-mono-tabular font-semibold text-[#00E5C8] drop-shadow px-0.5 truncate">
           F {frameIndex + 1} / {totalFrames} · {fmtPts(currentPtsSec)} / {fmtClock(duration)} ·{' '}
           {manualFps > 0 ? `${manualFps} fps` : `${sourceFps.toFixed(1)} fps`} · {videoSize.w}×{videoSize.h}
         </p>
@@ -1193,15 +1189,15 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
           style={{ ['--seek-color' as string]: '#00E5C8' }}
         />
 
-        {/* Pills row */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        {/* Pills row — stays on one single consistent row on mobile & desktop */}
+        <div className="flex items-center justify-between gap-1 sm:gap-2 flex-nowrap">
           {/* Nav pill: -10 -1 ▶ +1 +10 */}
-          <div className="glass-pill rounded-[20px] p-1 flex items-center gap-0.5">
+          <div className="glass-pill rounded-[16px] sm:rounded-[20px] p-0.5 sm:p-1 flex items-center gap-0.5 shrink-0">
             {controlEnabled('frame_nav') && (
               <button
                 type="button"
                 onClick={() => manualStep(-10)}
-                className="w-11 h-9 rounded-xl hover:bg-white/15 text-[12px] font-mono-tabular font-semibold text-white cursor-pointer"
+                className="w-8 h-8 sm:w-11 sm:h-9 rounded-lg sm:rounded-xl hover:bg-white/15 text-[11px] sm:text-[12px] font-mono-tabular font-semibold text-white cursor-pointer"
               >
                 -10
               </button>
@@ -1213,7 +1209,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
                 onPointerUp={stopRepeat}
                 onPointerLeave={stopRepeat}
                 onPointerCancel={stopRepeat}
-                className="w-10 h-9 rounded-xl hover:bg-white/15 text-[12px] font-mono-tabular font-semibold text-white cursor-pointer"
+                className="w-7 h-8 sm:w-10 sm:h-9 rounded-lg sm:rounded-xl hover:bg-white/15 text-[11px] sm:text-[12px] font-mono-tabular font-semibold text-white cursor-pointer"
               >
                 -1
               </button>
@@ -1222,7 +1218,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
               <button
                 type="button"
                 onClick={() => setAutoPlaying((p) => !p)}
-                className="w-10 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+                className="w-8 h-8 sm:w-10 sm:h-9 rounded-lg sm:rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
               >
                 {autoPlaying ? <Pause className="w-4 h-4 fill-white" /> : <Play className="w-4 h-4 fill-white" />}
               </button>
@@ -1234,7 +1230,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
                 onPointerUp={stopRepeat}
                 onPointerLeave={stopRepeat}
                 onPointerCancel={stopRepeat}
-                className="w-10 h-9 rounded-xl hover:bg-white/15 text-[12px] font-mono-tabular font-semibold text-white cursor-pointer"
+                className="w-7 h-8 sm:w-10 sm:h-9 rounded-lg sm:rounded-xl hover:bg-white/15 text-[11px] sm:text-[12px] font-mono-tabular font-semibold text-white cursor-pointer"
               >
                 +1
               </button>
@@ -1243,7 +1239,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
               <button
                 type="button"
                 onClick={() => manualStep(10)}
-                className="w-11 h-9 rounded-xl hover:bg-white/15 text-[12px] font-mono-tabular font-semibold text-white cursor-pointer"
+                className="w-8 h-8 sm:w-11 sm:h-9 rounded-lg sm:rounded-xl hover:bg-white/15 text-[11px] sm:text-[12px] font-mono-tabular font-semibold text-white cursor-pointer"
               >
                 +10
               </button>
@@ -1251,12 +1247,12 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
           </div>
 
           {/* Actions pill: FPS | SAVE | − | ＋ */}
-          <div className="glass-pill rounded-[20px] p-1 flex items-center gap-0.5">
+          <div className="glass-pill rounded-[16px] sm:rounded-[20px] p-0.5 sm:p-1 flex items-center gap-0.5 shrink-0">
             {controlEnabled('frame_fps') && (
               <button
                 type="button"
                 onClick={() => setFpsDialogOpen(true)}
-                className="px-2.5 h-9 rounded-xl hover:bg-white/15 text-[11px] font-mono-tabular font-semibold text-white cursor-pointer whitespace-nowrap"
+                className="px-1.5 sm:px-2.5 h-8 sm:h-9 rounded-lg sm:rounded-xl hover:bg-white/15 text-[10px] sm:text-[11px] font-mono-tabular font-semibold text-white cursor-pointer whitespace-nowrap"
               >
                 {manualFps > 0 ? `${manualFps} FPS` : 'FPS'}
               </button>
@@ -1265,7 +1261,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
               <button
                 type="button"
                 onClick={saveCurrentFrame}
-                className="px-2.5 h-9 rounded-xl bg-[#00E5C8]/20 hover:bg-[#00E5C8]/30 text-[11px] font-semibold text-[#00E5C8] cursor-pointer whitespace-nowrap"
+                className="px-2 sm:px-2.5 h-8 sm:h-9 rounded-lg sm:rounded-xl bg-[#00E5C8]/20 hover:bg-[#00E5C8]/30 text-[10px] sm:text-[11px] font-semibold text-[#00E5C8] cursor-pointer whitespace-nowrap"
               >
                 SAVE
               </button>
@@ -1279,9 +1275,9 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
                     setZoom(nz);
                     setPan((p) => clampPan(p.x, p.y, nz, totalRot, displayMode));
                   }}
-                  className="w-9 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+                  className="w-7 h-8 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
                 >
-                  <Minus className="w-4 h-4" />
+                  <Minus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </button>
                 <button
                   type="button"
@@ -1290,9 +1286,9 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
                     setZoom(nz);
                     setPan((p) => clampPan(p.x, p.y, nz, totalRot, displayMode));
                   }}
-                  className="w-9 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+                  className="w-7 h-8 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" />
+                  <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </button>
               </>
             )}
