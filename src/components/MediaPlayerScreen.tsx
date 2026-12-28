@@ -40,6 +40,7 @@ import { scoreFrameSharpness } from '../engine/sharpFrameScorer';
 import { renderSharpViewport } from '../engine/sharpViewport';
 import { ControlsSheet, SheetTab } from './ControlsSheet';
 import { ColorCorrectionPanel } from './ColorCorrectionPanel';
+import { ThreeDotMenu } from './ThreeDotMenu';
 
 interface MediaPlayerScreenProps {
   video: VideoItem;
@@ -111,6 +112,8 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
   const hideTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef<{ time: number; x: number } | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
+  const holdBoostRef = useRef(false);
+  const holdWasPausedRef = useRef(false);
   const rotStartRef = useRef<{ touchAngle: number; startRot: number; downX: number; downY: number; dragging: boolean } | null>(null);
   const dragRef = useRef<{ downX: number; downY: number; startTime: number; panX: number; panY: number; mode: 'none' | 'scrub' | 'pan' } | null>(null);
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -147,6 +150,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
   const [scrubText, setScrubText] = useState<string | null>(null);
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
   const [lookMenuOpen, setLookMenuOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [colorPanelOpen, setColorPanelOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetTab, setSheetTab] = useState<SheetTab>('Playback');
@@ -170,13 +174,13 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
   // Auto-hide controls after 10s inactivity when playing
   const scheduleHide = useCallback(() => {
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
-    if (sheetOpen || speedMenuOpen || lookMenuOpen || colorPanelOpen || fineRotateMode) {
+    if (sheetOpen || menuOpen || speedMenuOpen || lookMenuOpen || colorPanelOpen || fineRotateMode) {
       return;
     }
     hideTimerRef.current = window.setTimeout(() => {
       setControlsVisible(false);
     }, 6000);
-  }, [sheetOpen, speedMenuOpen, lookMenuOpen, colorPanelOpen, fineRotateMode]);
+  }, [sheetOpen, menuOpen, speedMenuOpen, lookMenuOpen, colorPanelOpen, fineRotateMode]);
 
   useEffect(() => {
     if (controlsVisible && playing) {
@@ -198,6 +202,8 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
     setAbStart(null);
     setAbEnd(null);
     setAbEnabled(false);
+    holdBoostRef.current = false;
+    holdWasPausedRef.current = false;
     setHoldBoost(false);
     setSharpVisible(false);
     setDuration(video.durationSec || 0);
@@ -513,6 +519,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     setSpeedMenuOpen(false);
     setLookMenuOpen(false);
+    setMenuOpen(false);
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
 
     if (gestureLocked) return;
@@ -529,7 +536,14 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
         window.clearTimeout(longPressTimerRef.current);
         longPressTimerRef.current = null;
       }
-      setHoldBoost(false);
+      if (holdBoostRef.current) {
+        holdBoostRef.current = false;
+        setHoldBoost(false);
+        if (holdWasPausedRef.current) {
+          videoRef.current?.pause();
+          holdWasPausedRef.current = false;
+        }
+      }
       const pts = Array.from(activePointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       pinchRef.current = { dist: Math.max(10, dist), zoom };
@@ -547,12 +561,19 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
       mode: 'none',
     };
 
-    // Long-press = 2x speed boost
-    if (playing && e.pointerType !== 'mouse') {
-      longPressTimerRef.current = window.setTimeout(() => {
-        setHoldBoost(true);
-      }, 450);
-    }
+    // Long-press anywhere on stage = YouTube-style 2.0x speed boost while held
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      const v = videoRef.current;
+      if (!v) return;
+      holdWasPausedRef.current = v.paused;
+      holdBoostRef.current = true;
+      setHoldBoost(true);
+      if (v.paused) {
+        v.play().catch(() => {});
+      }
+    }, 320);
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -580,7 +601,14 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
         window.clearTimeout(longPressTimerRef.current);
         longPressTimerRef.current = null;
       }
-      setHoldBoost(false);
+      if (holdBoostRef.current) {
+        holdBoostRef.current = false;
+        setHoldBoost(false);
+        if (holdWasPausedRef.current) {
+          videoRef.current?.pause();
+          holdWasPausedRef.current = false;
+        }
+      }
       if (zoom > 1.01) {
         d.mode = 'pan';
       } else if (Math.abs(dx) > Math.abs(dy)) {
@@ -614,8 +642,13 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
       }
       return;
     }
-    if (holdBoost) {
+    if (holdBoostRef.current || holdBoost) {
+      holdBoostRef.current = false;
       setHoldBoost(false);
+      if (holdWasPausedRef.current) {
+        videoRef.current?.pause();
+        holdWasPausedRef.current = false;
+      }
       dragRef.current = null;
       return;
     }
@@ -737,6 +770,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
       {/* Video stage */}
       <div
         className="absolute inset-0 flex items-center justify-center touch-none cursor-pointer"
+        onContextMenu={(e) => e.preventDefault()}
         onPointerDown={handleStagePointerDown}
         onPointerMove={handleStagePointerMove}
         onPointerUp={handleStagePointerUp}
@@ -834,7 +868,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
       )}
       {holdBoost && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-[#020810]/85 border border-[#31A8FF]/50 text-[#31A8FF] text-xs font-semibold pointer-events-none">
-          2.0× Speed
+          2.0× Speed ▶▶
         </div>
       )}
 
@@ -845,7 +879,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
         }`}
       />
       <div
-        className={`absolute bottom-0 inset-x-0 h-40 bg-gradient-to-t from-black/85 to-transparent pointer-events-none transition-opacity duration-200 z-10 ${
+        className={`absolute bottom-0 inset-x-0 h-24 bg-gradient-to-t from-black/85 to-transparent pointer-events-none transition-opacity duration-200 z-10 ${
           controlsVisible ? 'opacity-100' : 'opacity-0'
         }`}
       />
@@ -871,7 +905,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
           {video.name}
         </p>
 
-        <div className="glass-pill rounded-[20px] p-1 flex items-center gap-1 shrink-0">
+        <div className="relative glass-pill rounded-[20px] p-1 flex items-center gap-1 shrink-0">
           {controlEnabled('player_fullscreen') && (
             <button
               type="button"
@@ -917,27 +951,77 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
             <button
               type="button"
               onClick={() => {
-                setSheetTab('Playback');
-                setSheetOpen(true);
+                setSpeedMenuOpen(false);
+                setLookMenuOpen(false);
+                setMenuOpen((v) => !v);
               }}
-              title="Controls sheet"
+              title="Menu"
               className="w-9 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
             >
               <MoreVertical className="w-4 h-4" />
             </button>
           )}
+
+          <ThreeDotMenu
+            open={menuOpen}
+            mode="player"
+            onClose={() => setMenuOpen(false)}
+            displayMode={displayMode}
+            onDisplayModeChange={(m) => {
+              setDisplayMode(m);
+              resetPlayerZoom();
+            }}
+            rotDeg={totalRot}
+            onRotate90={() => {
+              setRot90((r) => (r + 90) % 360);
+              setFineRot(0);
+            }}
+            fineRotateMode={fineRotateMode}
+            onToggleFineRotate={() => {
+              setFineRotateMode((m) => {
+                const next = !m;
+                onToast(next ? 'Fine Rotate ON — drag to rotate, ← → for 1°' : 'Fine Rotate OFF');
+                return next;
+              });
+            }}
+            onToggleFullscreen={toggleFullscreen}
+            onResetZoom={resetPlayerZoom}
+            onCleanView={() => setControlsVisible(false)}
+            gestureLocked={gestureLocked}
+            onToggleGestureLock={() => setGestureLocked((l) => !l)}
+            autoNextEnabled={autoNextEnabled}
+            onToggleAutoNext={onToggleAutoNext}
+            onSaveShotOrFrame={saveScreenshot}
+            onSwitchMode={() => onSwitchToFrame(currentTime)}
+            onFindSharper={findSharperNearby}
+            onOpenTrim={() => onOpenTrim(currentTime)}
+            onOpenExtractor={onOpenExtractor}
+            onOpenLibrary={onOpenLibrary}
+            onOpenNewVideo={onOpenNewVideo}
+            onOpenControlsSheet={() => {
+              setSheetTab('Playback');
+              setSheetOpen(true);
+            }}
+            onOpenCustomize={onOpenCustomize}
+            onResetAll={resetAllToOriginal}
+            onResetSettings={() => {
+              onResetSettings();
+              resetAllToOriginal();
+            }}
+            controlEnabled={controlEnabled}
+          />
         </div>
       </div>
 
       {/* Bottom Controls */}
       <div
-        className={`absolute bottom-0 inset-x-0 z-30 px-3 pb-3 pt-2 flex flex-col gap-2.5 transition-opacity duration-200 ${
+        className={`absolute bottom-0 inset-x-0 z-30 px-2 sm:px-3 pb-2 pt-1 flex flex-col gap-1.5 transition-opacity duration-200 ${
           controlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
       >
         {/* Seek row */}
-        <div className="flex items-center gap-2.5">
-          <span className="text-[11px] font-mono-tabular font-semibold text-white min-w-[40px] text-right">
+        <div className="flex items-center gap-2 sm:gap-2.5 px-1">
+          <span className="text-[11px] font-mono-tabular font-semibold text-white min-w-[36px] text-right">
             {fmtClock(currentTime)}
           </span>
           <input
@@ -955,78 +1039,23 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
             className="tn-seek flex-1"
             style={{ ['--seek-color' as string]: '#FFFFFF' }}
           />
-          <span className="text-[11px] font-mono-tabular text-white/80 min-w-[40px]">
+          <span className="text-[11px] font-mono-tabular text-white/80 min-w-[36px]">
             {fmtClock(duration)}
           </span>
         </div>
 
-        {/* Transport row: ⏮ ⏪ ▶/⏸ ⏩ ⏭ */}
-        <div className="flex items-center justify-center gap-3">
-          {controlEnabled('player_prev') && (
-            <button
-              type="button"
-              disabled={!hasPrev}
-              onClick={onPrevVideo}
-              title="Previous video"
-              className="glass-btn w-12 h-12 rounded-full flex items-center justify-center text-white disabled:opacity-35 cursor-pointer"
-            >
-              <SkipBack className="w-5 h-5" />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => seekBy(-5, true)}
-            title="Rewind 5s"
-            className="glass-btn w-12 h-12 rounded-full flex items-center justify-center text-white cursor-pointer"
-          >
-            <Rewind className="w-5 h-5" />
-          </button>
-          {controlEnabled('player_play') && (
-            <button
-              type="button"
-              onClick={togglePlay}
-              title={playing ? 'Pause' : 'Play'}
-              className="glass-btn w-14 h-14 rounded-full flex items-center justify-center text-white cursor-pointer border-white/30"
-            >
-              {playing ? (
-                <Pause className="w-6 h-6 fill-white" />
-              ) : (
-                <Play className="w-6 h-6 fill-white ml-0.5" />
-              )}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => seekBy(5, true)}
-            title="Forward 5s"
-            className="glass-btn w-12 h-12 rounded-full flex items-center justify-center text-white cursor-pointer"
-          >
-            <FastForward className="w-5 h-5" />
-          </button>
-          {controlEnabled('player_next') && (
-            <button
-              type="button"
-              disabled={!hasNext}
-              onClick={onNextVideo}
-              title="Next video"
-              className="glass-btn w-12 h-12 rounded-full flex items-center justify-center text-white disabled:opacity-35 cursor-pointer"
-            >
-              <SkipForward className="w-5 h-5" />
-            </button>
-          )}
-        </div>
-
-        {/* Pills row */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="glass-pill rounded-[20px] p-1 flex items-center gap-1">
+        {/* Unified bottom bar: [Frame, Shot]  [⏮ ⏪ ▶/⏸ ⏩ ⏭]  [− + 1.0x 🎨] */}
+        <div className="flex items-center justify-between gap-1 sm:gap-2">
+          {/* Left pill: Frame mode & Screenshot */}
+          <div className="glass-pill rounded-[18px] p-0.5 sm:p-1 flex items-center gap-0.5 sm:gap-1 shrink-0">
             {controlEnabled('player_frame') && (
               <button
                 type="button"
                 onClick={() => onSwitchToFrame(currentTime)}
                 title="Frame mode"
-                className="w-10 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-[#00E5C8] cursor-pointer"
+                className="w-7 h-7 sm:w-9 sm:h-8 rounded-xl hover:bg-white/15 flex items-center justify-center text-[#00E5C8] cursor-pointer"
               >
-                <Scan className="w-4 h-4" />
+                <Scan className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </button>
             )}
             {controlEnabled('player_shot') && (
@@ -1034,14 +1063,71 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                 type="button"
                 onClick={saveScreenshot}
                 title="Save screenshot"
-                className="w-10 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+                className="w-7 h-7 sm:w-9 sm:h-8 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
               >
-                <Camera className="w-4 h-4" />
+                <Camera className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </button>
             )}
           </div>
 
-          <div className="relative glass-pill rounded-[20px] p-1 flex items-center gap-1">
+          {/* Center transport: ⏮ ⏪ ▶/⏸ ⏩ ⏭ */}
+          <div className="flex items-center justify-center gap-0.5 sm:gap-2 shrink-0">
+            {controlEnabled('player_prev') && (
+              <button
+                type="button"
+                disabled={!hasPrev}
+                onClick={onPrevVideo}
+                title="Previous video"
+                className="glass-btn w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white disabled:opacity-35 cursor-pointer"
+              >
+                <SkipBack className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => seekBy(-5, true)}
+              title="Rewind 5s"
+              className="glass-btn w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white cursor-pointer"
+            >
+              <Rewind className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </button>
+            {controlEnabled('player_play') && (
+              <button
+                type="button"
+                onClick={togglePlay}
+                title={playing ? 'Pause' : 'Play'}
+                className="glass-btn w-9 h-9 sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-white cursor-pointer border-white/30"
+              >
+                {playing ? (
+                  <Pause className="w-4 h-4 sm:w-5 sm:h-5 fill-white" />
+                ) : (
+                  <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-white ml-0.5" />
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => seekBy(5, true)}
+              title="Forward 5s"
+              className="glass-btn w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white cursor-pointer"
+            >
+              <FastForward className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </button>
+            {controlEnabled('player_next') && (
+              <button
+                type="button"
+                disabled={!hasNext}
+                onClick={onNextVideo}
+                title="Next video"
+                className="glass-btn w-7 h-7 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-white disabled:opacity-35 cursor-pointer"
+              >
+                <SkipForward className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              </button>
+            )}
+          </div>
+
+          {/* Right pill: Zoom, Speed & Look */}
+          <div className="relative glass-pill rounded-[18px] p-0.5 sm:p-1 flex items-center gap-0.5 sm:gap-1 shrink-0">
             {controlEnabled('player_zoomout') && (
               <button
                 type="button"
@@ -1051,9 +1137,9 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                   setPan((p) => clampPan(p.x, p.y, nz, totalRot, displayMode));
                 }}
                 title="Zoom out"
-                className="w-9 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+                className="w-6 h-7 sm:w-8 sm:h-8 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
               >
-                <Minus className="w-4 h-4" />
+                <Minus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </button>
             )}
             {controlEnabled('player_zoomin') && (
@@ -1065,9 +1151,9 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                   setPan((p) => clampPan(p.x, p.y, nz, totalRot, displayMode));
                 }}
                 title="Zoom in"
-                className="w-9 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
+                className="w-6 h-7 sm:w-8 sm:h-8 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
               >
-                <Plus className="w-4 h-4" />
+                <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </button>
             )}
 
@@ -1077,7 +1163,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                 setLookMenuOpen(false);
                 setSpeedMenuOpen((v) => !v);
               }}
-              className="px-2.5 h-9 rounded-xl hover:bg-white/15 text-[12px] font-mono-tabular font-semibold text-white cursor-pointer whitespace-nowrap"
+              className="px-1 sm:px-2 h-7 sm:h-8 rounded-xl hover:bg-white/15 text-[11px] sm:text-[12px] font-mono-tabular font-semibold text-white cursor-pointer whitespace-nowrap"
             >
               {formatSpeed(PLAYBACK_SPEEDS[speedIndex])}
             </button>
@@ -1089,18 +1175,18 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
                 setLookMenuOpen((v) => !v);
               }}
               title="Quality look"
-              className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer ${
+              className={`w-6 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center cursor-pointer ${
                 customColor || gradePreset > 0
                   ? 'bg-[#31A8FF]/25 text-[#31A8FF]'
                   : 'hover:bg-white/15 text-white'
               }`}
             >
-              <Palette className="w-4 h-4" />
+              <Palette className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
 
             {/* Speed popup */}
             {speedMenuOpen && (
-              <div className="absolute bottom-12 right-8 z-40 w-32 rounded-xl bg-[#12171F]/95 border border-white/15 shadow-2xl p-1.5 space-y-0.5 backdrop-blur-md">
+              <div className="absolute bottom-11 right-8 z-40 w-32 rounded-xl bg-[#12171F]/95 border border-white/15 shadow-2xl p-1.5 space-y-0.5 backdrop-blur-md">
                 {PLAYBACK_SPEEDS.map((spd, idx) => (
                   <button
                     key={spd}
@@ -1123,7 +1209,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
 
             {/* Look popup */}
             {lookMenuOpen && (
-              <div className="absolute bottom-12 right-0 z-40 w-44 rounded-xl bg-[#12171F]/95 border border-white/15 shadow-2xl p-1.5 space-y-0.5 backdrop-blur-md">
+              <div className="absolute bottom-11 right-0 z-40 w-44 rounded-xl bg-[#12171F]/95 border border-white/15 shadow-2xl p-1.5 space-y-0.5 backdrop-blur-md">
                 {PRESET_NAMES.map((name, idx) => (
                   <button
                     key={name}

@@ -8,7 +8,7 @@ export function maxManualFps(fps: number): number {
 }
 
 export function effectiveSpeed(base: number, holdBoost: boolean): number {
-  return holdBoost ? Math.min(2.0, base * 2.0) : base;
+  return holdBoost ? 2.0 : base;
 }
 
 export function formatSpeed(s: number): string {

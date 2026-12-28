@@ -33,6 +33,7 @@ import {
 import { scoreFrameSharpness } from '../engine/sharpFrameScorer';
 import { ControlsSheet, SheetTab } from './ControlsSheet';
 import { ColorCorrectionPanel } from './ColorCorrectionPanel';
+import { ThreeDotMenu } from './ThreeDotMenu';
 
 interface FrameModeScreenProps {
   video: VideoItem;
@@ -97,6 +98,8 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
   const lastTapRef = useRef<{ time: number; x: number } | null>(null);
   const tapTimerRef = useRef<number | null>(null);
   const settleTimerRef = useRef<number | null>(null);
+  const stageLongPressRef = useRef<number | null>(null);
+  const holdBoostRef = useRef(false);
 
   const sourceFps = video.fpsEstimate > 0 ? video.fpsEstimate : 30;
   const [duration, setDuration] = useState(video.durationSec || 0);
@@ -111,6 +114,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
   frameIndexRef.current = frameIndex;
 
   const [autoPlaying, setAutoPlaying] = useState(false);
+  const [holdBoost, setHoldBoost] = useState(false);
   const [manualFps, setManualFps] = useState(0); // 0 = AUTO
   const [displayMode, setDisplayMode] = useState<DisplayMode>(0);
   const [rot90, setRot90] = useState(0);
@@ -123,6 +127,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
   const [gestureLocked, setGestureLocked] = useState(false);
 
   const [lookMenuOpen, setLookMenuOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [colorPanelOpen, setColorPanelOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetTab, setSheetTab] = useState<SheetTab>('Frame');
@@ -150,6 +155,8 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
   // Reset per-video state when switching videos via Prev / Next
   useEffect(() => {
     setAutoPlaying(false);
+    holdBoostRef.current = false;
+    setHoldBoost(false);
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setRot90(0);
@@ -174,6 +181,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
       if (repeatTimerRef.current) window.clearInterval(repeatTimerRef.current);
       if (holdDelayRef.current) window.clearTimeout(holdDelayRef.current);
+      if (stageLongPressRef.current) window.clearTimeout(stageLongPressRef.current);
       if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
       if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
       if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
@@ -225,6 +233,8 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
     setSharpVisible(false);
     paintCurrentFrame();
   }, [paintCurrentFrame]);
+  const captureFrameRef = useRef(captureFrame);
+  captureFrameRef.current = captureFrame;
 
   // Re-grade immediately when look preset or custom color changes
   useEffect(() => {
@@ -238,7 +248,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
   useEffect(() => {
     if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
     setSharpVisible(false);
-    if (zoom <= 1.05 || autoPlaying) return;
+    if (zoom <= 1.05 || autoPlaying || holdBoost) return;
 
     settleTimerRef.current = window.setTimeout(() => {
       const raw = rawCanvasRef.current;
@@ -287,6 +297,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
     customColor,
     frameIndex,
     autoPlaying,
+    holdBoost,
   ]);
 
   // Seek hidden video element to exact frame index
@@ -314,31 +325,129 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
     [goToFrame],
   );
 
-  // Auto-play ticker honoring selected Frame FPS and waiting for decode completion
+  // Auto-play + long-press 2x engine:
+  // - Slow manual FPS (<= 15 fps, not holding 2x): exact listener-before-seek frame-by-frame step
+  // - AUTO / high FPS / 2x hold boost: sequential hardware decode + requestVideoFrameCallback
+  //   rendering every single decoded frame smoothly onto displayCanvas without GOP-seek freezes
   useEffect(() => {
-    if (!autoPlaying) {
+    const active = autoPlaying || holdBoost;
+    if (!active) {
       if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
       return;
     }
+
+    const vid = videoRef.current as
+      | (HTMLVideoElement & {
+          requestVideoFrameCallback?: (cb: (now: number, meta: { mediaTime: number }) => void) => number;
+          cancelVideoFrameCallback?: (id: number) => void;
+        })
+      | null;
+    if (!vid) return;
+
     let cancelled = false;
+    const useSequentialStream = holdBoost || manualFps === 0 || manualFps > 15;
+
+    if (useSequentialStream) {
+      const startSec = Math.min(
+        Math.max(0, (duration || vid.duration || 0) - 0.001),
+        Math.max(0, frameIndexRef.current / sourceFps),
+      );
+      if (Math.abs(vid.currentTime - startSec) > 0.02) {
+        vid.currentTime = startSec;
+      }
+
+      const targetRate = holdBoost
+        ? 2.0
+        : manualFps > 0
+          ? Math.max(0.25, Math.min(4.0, manualFps / sourceFps))
+          : 1.0;
+      try {
+        vid.playbackRate = targetRate;
+      } catch {
+        vid.playbackRate = Math.max(0.0625, Math.min(4.0, targetRate));
+      }
+
+      let rvfcId: number | null = null;
+      let rafId: number | null = null;
+      let lastCapturedMediaTime = -1;
+
+      const onFrame = (mediaSec: number) => {
+        if (cancelled) return;
+        if (mediaSec !== lastCapturedMediaTime && vid.readyState >= 2) {
+          lastCapturedMediaTime = mediaSec;
+          captureFrameRef.current();
+          const estIdx = Math.max(
+            0,
+            Math.min(totalFrames - 1, Math.round(mediaSec * sourceFps)),
+          );
+          setFrameIndex(estIdx);
+        }
+        if (vid.ended || vid.currentTime >= (duration || vid.duration || 0) - 0.01) {
+          setAutoPlaying(false);
+          holdBoostRef.current = false;
+          setHoldBoost(false);
+          return;
+        }
+        scheduleNext();
+      };
+
+      const scheduleNext = () => {
+        if (cancelled) return;
+        if (typeof vid.requestVideoFrameCallback === 'function') {
+          rvfcId = vid.requestVideoFrameCallback((_now, meta) => {
+            onFrame(meta.mediaTime);
+          });
+        } else {
+          rafId = window.requestAnimationFrame(() => {
+            onFrame(vid.currentTime);
+          });
+        }
+      };
+
+      vid.play().then(scheduleNext).catch(() => {});
+
+      return () => {
+        cancelled = true;
+        if (rvfcId !== null && typeof vid.cancelVideoFrameCallback === 'function') {
+          vid.cancelVideoFrameCallback(rvfcId);
+        }
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+        vid.pause();
+        if (vid.readyState >= 2) {
+          captureFrameRef.current();
+          setFrameIndex(
+            Math.max(0, Math.min(totalFrames - 1, Math.round(vid.currentTime * sourceFps))),
+          );
+        }
+      };
+    }
+
+    // Slow deterministic step loop (1, 2, 5, 10, 15 FPS)
     const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, effectiveFps)));
 
-    const waitForSeek = () =>
+    const seekAndCapture = (targetIdx: number) =>
       new Promise<void>((resolve) => {
-        const vid = videoRef.current;
-        if (!vid) {
+        if (duration <= 0) {
           resolve();
           return;
         }
-        const onSeeked = () => {
-          vid.removeEventListener('seeked', onSeeked);
+        const targetTime = Math.min(duration - 0.001, Math.max(0, targetIdx / sourceFps));
+        setFrameIndex(targetIdx);
+        if (Math.abs(vid.currentTime - targetTime) < 0.001) {
+          captureFrameRef.current();
+          resolve();
+          return;
+        }
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          vid.removeEventListener('seeked', done);
           resolve();
         };
-        vid.addEventListener('seeked', onSeeked);
-        window.setTimeout(() => {
-          vid.removeEventListener('seeked', onSeeked);
-          resolve();
-        }, 250);
+        vid.addEventListener('seeked', done);
+        vid.currentTime = targetTime;
+        window.setTimeout(done, 450);
       });
 
     const tick = async () => {
@@ -349,8 +458,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
         setAutoPlaying(false);
         return;
       }
-      goToFrame(next);
-      await waitForSeek();
+      await seekAndCapture(next);
       if (cancelled) return;
       const elapsed = performance.now() - start;
       autoPlayTimerRef.current = window.setTimeout(tick, Math.max(4, intervalMs - elapsed));
@@ -361,7 +469,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
       cancelled = true;
       if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
     };
-  }, [autoPlaying, effectiveFps, totalFrames, goToFrame]);
+  }, [autoPlaying, holdBoost, manualFps, effectiveFps, sourceFps, totalFrames, duration]);
 
   const holdDelayRef = useRef<number | null>(null);
 
@@ -392,13 +500,13 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
   // Auto-hide controls after 30s inactivity (FINAL_UI_UX_LOCK §4)
   const scheduleHide = useCallback(() => {
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
-    if (sheetOpen || lookMenuOpen || colorPanelOpen || fineRotateMode || fpsDialogOpen || goToDialogOpen || infoDialogOpen) {
+    if (sheetOpen || menuOpen || lookMenuOpen || colorPanelOpen || fineRotateMode || fpsDialogOpen || goToDialogOpen || infoDialogOpen) {
       return;
     }
     hideTimerRef.current = window.setTimeout(() => {
       setControlsVisible(false);
     }, 30000);
-  }, [sheetOpen, lookMenuOpen, colorPanelOpen, fineRotateMode, fpsDialogOpen, goToDialogOpen, infoDialogOpen]);
+  }, [sheetOpen, menuOpen, lookMenuOpen, colorPanelOpen, fineRotateMode, fpsDialogOpen, goToDialogOpen, infoDialogOpen]);
 
   useEffect(() => {
     if (controlsVisible) scheduleHide();
@@ -565,9 +673,11 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
     onToast('Frame reset to Original');
   };
 
-  // Stage pointer handlers (supports pan + two-finger pinch-to-zoom + double-tap step)
+  // Stage pointer handlers (supports pan + two-finger pinch-to-zoom + long-press 2x + double-tap step)
   const handleStageDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
     setLookMenuOpen(false);
+    setMenuOpen(false);
     if (gestureLocked) return;
 
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -578,6 +688,12 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
     }
 
     if (activePointersRef.current.size === 2) {
+      if (stageLongPressRef.current) {
+        window.clearTimeout(stageLongPressRef.current);
+        stageLongPressRef.current = null;
+      }
+      holdBoostRef.current = false;
+      setHoldBoost(false);
       const pts = Array.from(activePointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       pinchRef.current = { dist: Math.max(10, dist), zoom };
@@ -592,6 +708,14 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
       panY: pan.y,
       moved: false,
     };
+
+    // Long-press anywhere on stage = YouTube-style 2.0x speed playback while held
+    if (stageLongPressRef.current) window.clearTimeout(stageLongPressRef.current);
+    stageLongPressRef.current = window.setTimeout(() => {
+      stageLongPressRef.current = null;
+      holdBoostRef.current = true;
+      setHoldBoost(true);
+    }, 320);
   };
 
   const handleStageMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -610,19 +734,40 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
     }
 
     const d = panDragRef.current;
-    if (!d || zoom <= 1.01) return;
+    if (!d) return;
     const dx = e.clientX - d.downX;
     const dy = e.clientY - d.downY;
-    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) d.moved = true;
+    if (Math.abs(dx) > 14 || Math.abs(dy) > 14) {
+      d.moved = true;
+      if (stageLongPressRef.current) {
+        window.clearTimeout(stageLongPressRef.current);
+        stageLongPressRef.current = null;
+      }
+      if (holdBoostRef.current) {
+        holdBoostRef.current = false;
+        setHoldBoost(false);
+      }
+    }
+    if (zoom <= 1.01) return;
     setPan(clampPan(d.panX + dx, d.panY + dy, zoom, totalRot, displayMode));
   };
 
   const handleStageUp = (e: React.PointerEvent<HTMLDivElement>) => {
     activePointersRef.current.delete(e.pointerId);
+    if (stageLongPressRef.current) {
+      window.clearTimeout(stageLongPressRef.current);
+      stageLongPressRef.current = null;
+    }
     if (pinchRef.current) {
       if (activePointersRef.current.size < 2) {
         pinchRef.current = null;
       }
+      return;
+    }
+    if (holdBoostRef.current || holdBoost) {
+      holdBoostRef.current = false;
+      setHoldBoost(false);
+      panDragRef.current = null;
       return;
     }
 
@@ -766,6 +911,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
       {/* Display canvas */}
       <div
         className="absolute inset-0 flex items-center justify-center touch-none cursor-pointer"
+        onContextMenu={(e) => e.preventDefault()}
         onPointerDown={handleStageDown}
         onPointerMove={handleStageMove}
         onPointerUp={handleStageUp}
@@ -809,6 +955,12 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
           <div className="absolute bottom-32 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-full bg-[#020810]/85 border border-[#00E5C8]/40 text-sm font-mono-tabular font-semibold text-[#00E5C8] pointer-events-none">
             {totalRot.toFixed(1)}°
           </div>
+        </div>
+      )}
+
+      {holdBoost && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-[#020810]/85 border border-[#00E5C8]/50 text-[#00E5C8] text-xs font-semibold pointer-events-none">
+          2.0× Speed ▶▶
         </div>
       )}
 
@@ -868,7 +1020,10 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
           )}
           <button
             type="button"
-            onClick={() => setLookMenuOpen((v) => !v)}
+            onClick={() => {
+              setMenuOpen(false);
+              setLookMenuOpen((v) => !v);
+            }}
             title="Quality look"
             className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer ${
               customColor || gradePreset > 0
@@ -910,15 +1065,71 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
             <button
               type="button"
               onClick={() => {
-                setSheetTab('Frame');
-                setSheetOpen(true);
+                setLookMenuOpen(false);
+                setMenuOpen((v) => !v);
               }}
-              title="Controls sheet"
+              title="Menu"
               className="w-9 h-9 rounded-xl hover:bg-white/15 flex items-center justify-center text-white cursor-pointer"
             >
               <MoreVertical className="w-4 h-4" />
             </button>
           )}
+
+          <ThreeDotMenu
+            open={menuOpen}
+            mode="frame"
+            onClose={() => setMenuOpen(false)}
+            displayMode={displayMode}
+            onDisplayModeChange={(m) => {
+              setDisplayMode(m);
+              setZoom(1);
+              setPan({ x: 0, y: 0 });
+            }}
+            rotDeg={totalRot}
+            onRotate90={() => setRot90((r) => (r + 90) % 360)}
+            fineRotateMode={fineRotateMode}
+            onToggleFineRotate={() => {
+              setFineRotateMode((m) => {
+                const next = !m;
+                onToast(next ? 'Fine Rotate ON — drag to rotate, ← → for 1°' : 'Fine Rotate OFF');
+                return next;
+              });
+            }}
+            onToggleFullscreen={toggleFullscreen}
+            onResetZoom={() => {
+              setZoom(1);
+              setPan({ x: 0, y: 0 });
+              setRot90(0);
+              setFineRot(0);
+            }}
+            onCleanView={() => setControlsVisible(false)}
+            gestureLocked={gestureLocked}
+            onToggleGestureLock={() => setGestureLocked((l) => !l)}
+            onSaveShotOrFrame={saveCurrentFrame}
+            onSwitchMode={() => onSwitchToPlayer(currentPtsSec)}
+            onFindSharper={findSharperNearby}
+            onOpenTrim={() => onOpenTrim(currentPtsSec)}
+            onOpenExtractor={onOpenExtractor}
+            onOpenLibrary={onOpenLibrary}
+            onOpenNewVideo={onOpenNewVideo}
+            onOpenControlsSheet={() => {
+              setSheetTab('Frame');
+              setSheetOpen(true);
+            }}
+            onOpenCustomize={onOpenCustomize}
+            onResetAll={resetFrameToOriginal}
+            onResetSettings={() => {
+              onResetSettings();
+              resetFrameToOriginal();
+            }}
+            onShowGoToFrame={() => {
+              setGoToInput(String(frameIndex + 1));
+              setGoToDialogOpen(true);
+            }}
+            onShowFrameInfo={() => setInfoDialogOpen(true)}
+            onShowFpsDialog={() => setFpsDialogOpen(true)}
+            controlEnabled={controlEnabled}
+          />
 
           {lookMenuOpen && (
             <div className="absolute top-12 right-0 z-40 w-44 rounded-xl bg-[#12171F]/95 border border-white/15 shadow-2xl p-1.5 space-y-0.5 backdrop-blur-md">
