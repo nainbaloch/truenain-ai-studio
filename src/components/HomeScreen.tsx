@@ -9,7 +9,6 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { PreferredMode } from '../types';
-import { PWAInstallButton } from './PWAInstallButton';
 
 interface HomeScreenProps {
   videoCount: number;
@@ -68,7 +67,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onOpenCustomize,
 }) => {
   return (
-    <div className="min-h-screen w-full bg-[#0B0F14] flex flex-col items-center justify-center px-5 py-8">
+    <div className="min-h-dvh w-full bg-[#0B0F14] flex flex-col items-center justify-center px-5 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))]">
       <div className="w-full max-w-[460px] flex flex-col items-center">
         {/* Hero Header */}
         <img
@@ -156,11 +155,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             borderColor="rgba(255,255,255,0.14)"
             onClick={onOpenCustomize}
           />
-        </div>
-
-        {/* In-App PWA Install Button (auto-hides when already installed) */}
-        <div className="w-full mt-3 empty:hidden">
-          <PWAInstallButton />
         </div>
 
         <p className="mt-6 text-[11px] text-[#9E9E9E] text-center">

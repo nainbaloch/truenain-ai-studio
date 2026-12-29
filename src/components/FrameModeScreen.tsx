@@ -211,6 +211,8 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
 
     // Fast path: skip 33MB getImageData/putImageData copy on 4K frames when Original look is active
     if (!customColor && gradePreset <= 0) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(raw, 0, 0);
       return;
     }
@@ -236,6 +238,8 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
     }
     const rCtx = raw.getContext('2d', { willReadFrequently: true });
     if (!rCtx) return;
+    rCtx.imageSmoothingEnabled = true;
+    rCtx.imageSmoothingQuality = 'high';
     rCtx.drawImage(vid, 0, 0, raw.width, raw.height);
     setSharpVisible(false);
     paintCurrentFrame();
@@ -255,7 +259,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
   useEffect(() => {
     if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
     setSharpVisible(false);
-    if (zoom <= 1.05 || autoPlaying || holdBoost) return;
+    if (zoom <= 1.01 || autoPlaying || holdBoost) return;
 
     settleTimerRef.current = window.setTimeout(() => {
       const raw = rawCanvasRef.current;
@@ -285,7 +289,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
         customColor,
       });
       if (ok) setSharpVisible(true);
-    }, 220);
+    }, 120);
 
     return () => {
       if (settleTimerRef.current) window.clearTimeout(settleTimerRef.current);
@@ -590,14 +594,22 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
       ctx.putImageData(graded, 0, 0);
     }
 
-    out.toBlob((blob) => {
+    out.toBlob(async (blob) => {
       if (!blob) {
         onToast('Save failed');
         return;
       }
       const base = video.name.replace(/\.[^.]+$/, '');
-      downloadBlob(blob, `${base}_F${String(frameIndex + 1).padStart(5, '0')}.png`);
-      onToast(`Saved Frame ${frameIndex + 1} (${out.width}×${out.height} PNG)`);
+      const res = await downloadBlob(blob, `${base}_F${String(frameIndex + 1).padStart(5, '0')}.png`);
+      if (!res.ok) {
+        onToast(`Save failed: ${res.error ?? 'Storage error'}`);
+        return;
+      }
+      onToast(
+        res.location
+          ? `Saved to ${res.location}`
+          : `Saved Frame ${frameIndex + 1} (${out.width}×${out.height} PNG)`,
+      );
     }, 'image/png');
   }, [totalRot, customColor, gradePreset, video.name, frameIndex, onToast]);
 

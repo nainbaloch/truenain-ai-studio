@@ -147,13 +147,21 @@ export const ExtractorScreen: React.FC<ExtractorScreenProps> = ({
     }
 
     const zipBlob = await zip.generateAsync({ type: 'blob' });
-    downloadBlob(zipBlob, `${baseName}_frames.zip`);
+    const res = await downloadBlob(zipBlob, `${baseName}_frames.zip`);
     setExporting(false);
-    onToast(`Exported ${indices.length} frames to ZIP`);
+    if (!res.ok) {
+      onToast(`ZIP save failed: ${res.error ?? 'Storage error'}`);
+      return;
+    }
+    onToast(
+      res.location
+        ? `Saved to ${res.location}`
+        : `Exported ${indices.length} frames to ZIP`,
+    );
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#0B0F14] flex flex-col px-5 py-8 items-center">
+    <div className="min-h-dvh w-full bg-[#0B0F14] flex flex-col px-5 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))] items-center">
       <div className="w-full max-w-[560px] flex flex-col gap-4">
         <div>
           <h1 className="text-[26px] font-bold tracking-[0.04em] text-white">

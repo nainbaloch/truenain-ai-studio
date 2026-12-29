@@ -175,16 +175,25 @@ export const PhotoEditorScreen: React.FC<PhotoEditorScreenProps> = ({
       const mime = hasAlpha ? 'image/png' : 'image/jpeg';
       const ext = hasAlpha ? 'png' : 'jpg';
       outCanvas.toBlob(
-        (blob) => {
-          setSaving(false);
+        async (blob) => {
           if (!blob) {
+            setSaving(false);
             onToast('Save failed');
             return;
           }
           const base = currentFile.name.replace(/\.[^.]+$/, '');
-          downloadBlob(blob, `${base}_edited.${ext}`);
+          const res = await downloadBlob(blob, `${base}_edited.${ext}`);
+          setSaving(false);
+          if (!res.ok) {
+            onToast(`Save failed: ${res.error ?? 'Storage error'}`);
+            return;
+          }
           setDirty(false);
-          onToast(`Saved ${cw}×${ch} (${ext.toUpperCase()})`);
+          onToast(
+            res.location
+              ? `Saved to ${res.location}`
+              : `Saved ${cw}×${ch} (${ext.toUpperCase()})`,
+          );
           if (index < files.length - 1) {
             setIndex((i) => i + 1);
           }

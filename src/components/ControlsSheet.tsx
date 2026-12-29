@@ -162,7 +162,7 @@ export const ControlsSheet: React.FC<ControlsSheetProps> = (props) => {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+        <div className="flex-1 overflow-y-auto px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-3">
           {tab === 'Playback' && (
             mode === 'frame' ? (
               <div className="space-y-1.5">

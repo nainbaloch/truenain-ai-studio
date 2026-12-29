@@ -60,7 +60,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
 
   return (
     <div
-      className="min-h-screen w-full bg-[#0B0F14] flex flex-col"
+      className="min-h-dvh w-full bg-[#0B0F14] flex flex-col"
       onDragOver={(e) => {
         e.preventDefault();
         setDragActive(true);
@@ -82,7 +82,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
         }}
       />
 
-      <div className="w-full max-w-[780px] mx-auto flex-1 flex flex-col px-4 py-5">
+      <div className="w-full max-w-[780px] mx-auto flex-1 flex flex-col px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))]">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 mb-4">
           <div>
@@ -162,8 +162,8 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                 No videos added yet
               </p>
               <p className="text-xs text-[#9E9E9E] mt-1 max-w-[320px]">
-                Click here or drop MP4, WebM, MOV, or MKV files to open them
-                locally in your browser. Nothing is uploaded anywhere.
+                Tap here to select MP4, WebM, MOV, or MKV files locally on your
+                device. Nothing is uploaded anywhere.
               </p>
             </div>
           ) : (
@@ -220,7 +220,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
         </div>
 
         <p className="mt-5 text-[11px] text-[#9E9E9E] text-center">
-          Videos stay 100% on your device · Files up to 250 MB persist offline in browser storage
+          Videos stay 100% on your device · Files up to 250 MB persist offline in app storage
         </p>
       </div>
     </div>

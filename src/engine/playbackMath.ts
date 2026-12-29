@@ -203,14 +203,75 @@ export async function probeVideoFile(
   });
 }
 
-/** Triggers a clean local file download. */
-export function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+/** Converts a Uint8Array slice to base64 safely without call-stack overflow. */
+function bytesToBase64(bytes: Uint8Array): string {
+  const step = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(binary);
+}
+
+/** Triggers a file save: native Android Gallery/Downloads inside APK, or browser download on web. */
+export async function downloadBlob(
+  blob: Blob,
+  filename: string,
+): Promise<{ ok: boolean; location?: string; error?: string }> {
+  const native = window.TrueNainNative;
+  if (
+    native &&
+    typeof native.startSaveFile === 'function' &&
+    typeof native.appendSaveChunk === 'function' &&
+    typeof native.finishSaveFile === 'function'
+  ) {
+    let token = '';
+    try {
+      const mime = blob.type || 'application/octet-stream';
+      token = native.startSaveFile(filename, mime);
+      if (!token) {
+        return { ok: false, error: 'Could not create file in storage' };
+      }
+
+      const CHUNK_SIZE = 256 * 1024;
+      for (let offset = 0; offset < blob.size; offset += CHUNK_SIZE) {
+        const buf = await blob.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
+        const b64 = bytesToBase64(new Uint8Array(buf));
+        const ok = native.appendSaveChunk(token, b64);
+        if (!ok) {
+          native.abortSaveFile?.(token);
+          return { ok: false, error: 'Failed while writing file data' };
+        }
+      }
+
+      const savedLocation = native.finishSaveFile(token);
+      if (!savedLocation) {
+        return { ok: false, error: 'Could not finalize saved file' };
+      }
+      return { ok: true, location: savedLocation };
+    } catch (err) {
+      if (token) {
+        try {
+          native.abortSaveFile?.(token);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  try {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }

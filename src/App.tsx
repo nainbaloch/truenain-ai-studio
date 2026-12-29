@@ -130,6 +130,28 @@ export function App() {
     }
   }, [mode, photoReturnMode, getModeDepth]);
 
+  const customizeHistoryPushedRef = useRef(false);
+
+  const openCustomizeModal = useCallback(() => {
+    setCustomizeOpen(true);
+    if (!customizeHistoryPushedRef.current) {
+      customizeHistoryPushedRef.current = true;
+      window.history.pushState(
+        { tnMode: modeRef.current, tnDepth: historyDepthRef.current, tnModal: 'customize' },
+        '',
+      );
+    }
+  }, []);
+
+  const closeCustomizeModal = useCallback(() => {
+    setCustomizeOpen(false);
+    if (customizeHistoryPushedRef.current) {
+      customizeHistoryPushedRef.current = false;
+      pendingIgnoresRef.current += 1;
+      window.history.go(-1);
+    }
+  }, []);
+
   useEffect(() => {
     const onPopState = (e: PopStateEvent) => {
       if (pendingIgnoresRef.current > 0) {
@@ -138,9 +160,8 @@ export function App() {
       }
 
       if (customizeOpenRef.current) {
+        customizeHistoryPushedRef.current = false;
         setCustomizeOpen(false);
-        const curDepth = historyDepthRef.current;
-        window.history.pushState({ tnMode: modeRef.current, tnDepth: curDepth }, '');
         return;
       }
 
@@ -328,7 +349,7 @@ export function App() {
             setPhotoReturnMode('home');
             photoInputRef.current?.click();
           }}
-          onOpenCustomize={() => setCustomizeOpen(true)}
+          onOpenCustomize={openCustomizeModal}
         />
       )}
 
@@ -337,7 +358,10 @@ export function App() {
           videos={videos}
           preferredMode={preferredMode}
           pendingOpenTrim={pendingOpenTrim}
-          onChangePreferredMode={setPreferredMode}
+          onChangePreferredMode={(nextMode) => {
+            setPendingOpenTrim(false);
+            setPreferredMode(nextMode);
+          }}
           onAddFiles={(files) => handleAddFiles(files, false)}
           onOpenVideo={openVideo}
           onRemoveVideo={handleRemoveVideo}
@@ -399,7 +423,7 @@ export function App() {
             setMode('library');
           }}
           onOpenNewVideo={() => newVideoInputRef.current?.click()}
-          onOpenCustomize={() => setCustomizeOpen(true)}
+          onOpenCustomize={openCustomizeModal}
           onResetSettings={handleResetSettings}
           onBack={(pos) => {
             saveResumePosition(currentVideo.id, pos);
@@ -443,7 +467,7 @@ export function App() {
             setMode('library');
           }}
           onOpenNewVideo={() => newVideoInputRef.current?.click()}
-          onOpenCustomize={() => setCustomizeOpen(true)}
+          onOpenCustomize={openCustomizeModal}
           onResetSettings={handleResetSettings}
           onBack={(pos) => {
             saveResumePosition(currentVideo.id, pos);
@@ -496,10 +520,10 @@ export function App() {
         onSave={(nextMap) => {
           setControlMap(nextMap);
           saveControlMap(nextMap);
-          setCustomizeOpen(false);
+          closeCustomizeModal();
           showToast('Controls updated');
         }}
-        onClose={() => setCustomizeOpen(false)}
+        onClose={closeCustomizeModal}
       />
 
       {/* Offline status indicator */}

@@ -2,6 +2,10 @@ declare global {
   interface Window {
     TrueNainNative?: {
       setFullscreen?: (enabled: boolean) => void;
+      startSaveFile?: (filename: string, mimeType: string) => string;
+      appendSaveChunk?: (token: string, base64Chunk: string) => boolean;
+      finishSaveFile?: (token: string) => string;
+      abortSaveFile?: (token: string) => void;
     };
   }
 }

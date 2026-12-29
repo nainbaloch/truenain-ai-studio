@@ -46,7 +46,7 @@ export function renderSharpViewport(p: SharpViewportParams): boolean {
     customColor,
   } = p;
 
-  if (srcW <= 0 || srcH <= 0 || viewW <= 0 || viewH <= 0 || zoom <= 1.05) {
+  if (srcW <= 0 || srcH <= 0 || viewW <= 0 || viewH <= 0 || zoom <= 1.01) {
     return false;
   }
 
@@ -58,7 +58,8 @@ export function renderSharpViewport(p: SharpViewportParams): boolean {
   const s = baseScale * zoom;
   if (s <= 0) return false;
 
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  // Use up to 3x DPR so modern 1080p+/1440p+ Android phones render at true screen sharpness
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const outW = Math.max(1, Math.round(viewW * dpr));
   const outH = Math.max(1, Math.round(viewH * dpr));
 
@@ -91,70 +92,95 @@ export function renderSharpViewport(p: SharpViewportParams): boolean {
   const cropH = cropB - cropT;
   if (cropW <= 1 || cropH <= 1) return false;
 
-  // Reuse visible source crop canvas
-  if (!cachedCropCanvas) cachedCropCanvas = document.createElement('canvas');
-  const cropCanvas = cachedCropCanvas;
-  if (cropCanvas.width !== cropW || cropCanvas.height !== cropH) {
-    cropCanvas.width = cropW;
-    cropCanvas.height = cropH;
-  }
-  const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: true });
-  if (!cropCtx) return false;
-
-  try {
-    cropCtx.clearRect(0, 0, cropW, cropH);
-    cropCtx.drawImage(source, cropL, cropT, cropW, cropH, 0, 0, cropW, cropH);
-  } catch {
-    return false;
-  }
-
-  let imgData = cropCtx.getImageData(0, 0, cropW, cropH);
-
-  // Apply ColorGrade on crop using FULL-FRAME vignette coordinates so there is zero
-  // brightness/vignette jump when swapping from the base canvas to the sharp overlay.
-  if (customColor || gradePreset > 0) {
-    imgData = gradeImageData(imgData, gradePreset, customColor, zoom, true, {
-      ox: cropL,
-      oy: cropT,
-      fullW: srcW,
-      fullH: srcH,
-    });
-  }
-
   // Screen device pixels per source pixel
   const mag = s * dpr;
+  const needsGrade = Boolean(customColor) || gradePreset > 0;
 
-  // Allow up to 4.2M px so Retina/high-DPR viewports render at full native sharpness
-  const maxDstPixels = 4_200_000;
-  const maxSrcPixels = 3_600_000;
-  let dstCropW = Math.max(1, Math.round(cropW * mag));
-  let dstCropH = Math.max(1, Math.round(cropH * mag));
-  if (dstCropW * dstCropH > maxDstPixels) {
-    const shrink = Math.sqrt(maxDstPixels / (dstCropW * dstCropH));
-    dstCropW = Math.max(1, Math.round(dstCropW * shrink));
-    dstCropH = Math.max(1, Math.round(dstCropH * shrink));
-  }
+  // High-speed native-sharp path for ungraded 4K light/medium zoom (where source still has
+  // as many or more pixels than the screen): avoids 33MB CPU copies and GPU CSS-tile blur.
+  let sharpCanvas: HTMLCanvasElement | HTMLVideoElement = source;
+  let drawSrcX = cropL;
+  let drawSrcY = cropT;
+  let drawSrcW = cropW;
+  let drawSrcH = cropH;
 
-  let sharpCanvas: HTMLCanvasElement;
-  if (mag > 1.04 && cropW * cropH <= maxSrcPixels) {
-    const scaled = scaleBicubic(imgData, dstCropW, dstCropH, Math.min(2.6, mag));
-    if (scaled) {
-      if (!cachedSharpCanvas) cachedSharpCanvas = document.createElement('canvas');
-      sharpCanvas = cachedSharpCanvas;
-      if (sharpCanvas.width !== dstCropW || sharpCanvas.height !== dstCropH) {
-        sharpCanvas.width = dstCropW;
-        sharpCanvas.height = dstCropH;
+  if (needsGrade || (mag > 1.04 && cropW * cropH <= 2_600_000)) {
+    if (!cachedCropCanvas) cachedCropCanvas = document.createElement('canvas');
+    const cropCanvas = cachedCropCanvas;
+    if (cropCanvas.width !== cropW || cropCanvas.height !== cropH) {
+      cropCanvas.width = cropW;
+      cropCanvas.height = cropH;
+    }
+    const cropCtx = cropCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    if (!cropCtx) return false;
+
+    try {
+      cropCtx.imageSmoothingEnabled = true;
+      cropCtx.imageSmoothingQuality = 'high';
+      cropCtx.fillStyle = '#000000';
+      cropCtx.fillRect(0, 0, cropW, cropH);
+      cropCtx.drawImage(source, cropL, cropT, cropW, cropH, 0, 0, cropW, cropH);
+    } catch {
+      return false;
+    }
+
+    let imgData = cropCtx.getImageData(0, 0, cropW, cropH);
+
+    // Apply ColorGrade on crop using FULL-FRAME vignette coordinates so there is zero
+    // brightness/vignette jump when swapping from the base canvas to the sharp overlay.
+    if (needsGrade) {
+      imgData = gradeImageData(imgData, gradePreset, customColor, zoom, true, {
+        ox: cropL,
+        oy: cropT,
+        fullW: srcW,
+        fullH: srcH,
+      });
+    }
+
+    // Allow up to 6.5M destination px so high-DPR Android viewports stay tack-sharp
+    const maxDstPixels = 6_500_000;
+    const maxBicubicSrcPixels = 2_600_000;
+    let dstCropW = Math.max(1, Math.round(cropW * mag));
+    let dstCropH = Math.max(1, Math.round(cropH * mag));
+    if (dstCropW * dstCropH > maxDstPixels) {
+      const shrink = Math.sqrt(maxDstPixels / (dstCropW * dstCropH));
+      dstCropW = Math.max(1, Math.round(dstCropW * shrink));
+      dstCropH = Math.max(1, Math.round(dstCropH * shrink));
+    }
+
+    if (mag > 1.04 && cropW * cropH <= maxBicubicSrcPixels) {
+      const effectiveMag = Math.max(dstCropW / cropW, dstCropH / cropH);
+      const scaled = scaleBicubic(imgData, dstCropW, dstCropH, Math.min(2.6, effectiveMag));
+      if (scaled) {
+        if (!cachedSharpCanvas) cachedSharpCanvas = document.createElement('canvas');
+        sharpCanvas = cachedSharpCanvas;
+        if (sharpCanvas.width !== dstCropW || sharpCanvas.height !== dstCropH) {
+          sharpCanvas.width = dstCropW;
+          sharpCanvas.height = dstCropH;
+        }
+        const sCtx = sharpCanvas.getContext('2d', { alpha: false });
+        if (!sCtx) return false;
+        sCtx.putImageData(scaled, 0, 0);
+        drawSrcX = 0;
+        drawSrcY = 0;
+        drawSrcW = dstCropW;
+        drawSrcH = dstCropH;
+      } else {
+        cropCtx.putImageData(imgData, 0, 0);
+        sharpCanvas = cropCanvas;
+        drawSrcX = 0;
+        drawSrcY = 0;
+        drawSrcW = cropW;
+        drawSrcH = cropH;
       }
-      const sCtx = sharpCanvas.getContext('2d');
-      if (!sCtx) return false;
-      sCtx.putImageData(scaled, 0, 0);
     } else {
       cropCtx.putImageData(imgData, 0, 0);
       sharpCanvas = cropCanvas;
+      drawSrcX = 0;
+      drawSrcY = 0;
+      drawSrcW = cropW;
+      drawSrcH = cropH;
     }
-  } else {
-    cropCtx.putImageData(imgData, 0, 0);
-    sharpCanvas = cropCanvas;
   }
 
   // Composite sharp crop onto full-viewport target canvas with exact transform
@@ -162,12 +188,13 @@ export function renderSharpViewport(p: SharpViewportParams): boolean {
     targetCanvas.width = outW;
     targetCanvas.height = outH;
   }
-  const tCtx = targetCanvas.getContext('2d');
+  const tCtx = targetCanvas.getContext('2d', { alpha: false });
   if (!tCtx) return false;
 
   tCtx.save();
   tCtx.setTransform(1, 0, 0, 1, 0, 0);
-  tCtx.clearRect(0, 0, outW, outH);
+  tCtx.fillStyle = '#0B0F14';
+  tCtx.fillRect(0, 0, outW, outH);
   tCtx.imageSmoothingEnabled = true;
   tCtx.imageSmoothingQuality = 'high';
 
@@ -177,6 +204,10 @@ export function renderSharpViewport(p: SharpViewportParams): boolean {
   tCtx.scale(mag, mag);
   tCtx.drawImage(
     sharpCanvas,
+    drawSrcX,
+    drawSrcY,
+    drawSrcW,
+    drawSrcH,
     cropL - srcW / 2,
     cropT - srcH / 2,
     cropW,

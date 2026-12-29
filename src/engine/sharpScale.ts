@@ -28,8 +28,8 @@ export function scaleBicubic(
   const sh = src.height;
   if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return null;
 
-  // Byte budget guard (~8M px max in browser memory)
-  const limit = 8_000_000;
+  // Byte budget guard (~10M px max in memory)
+  const limit = 10_000_000;
   if (sw * sh > limit || dw * dh > limit) return null;
 
   const inData = src.data;
@@ -128,10 +128,12 @@ export function scaleBicubic(
     }
   }
 
-  // Adaptive unsharp with halo guard (±30), preserving exact RGB byte order
+  // Gentle, noise-gated adaptive unsharp: keeps edges clean without amplifying
+  // 4K H.264/HEVC compression blocks or creating harsh halo rings on deep zoom.
   const mag = Math.max(1, magnification);
-  if (mag > 1.02) {
-    const amount = Math.min(0.75, (mag - 1) * 0.45);
+  if (mag > 1.08) {
+    const amount = Math.min(0.24, (mag - 1) * 0.14);
+    const deadzone = 3;
     const copy = new Uint8ClampedArray(out);
     for (let y = 0; y < dh; y++) {
       const row = y * dw;
@@ -150,8 +152,9 @@ export function scaleBicubic(
           const cv = copy[idx + ch];
           const avg = (copy[iL + ch] + copy[iR + ch] + copy[iU + ch] + copy[iD + ch]) * 0.25;
           let hp = cv - avg;
-          if (hp > 30) hp = 30;
-          else if (hp < -30) hp = -30;
+          if (hp > -deadzone && hp < deadzone) continue;
+          if (hp > 16) hp = 16;
+          else if (hp < -16) hp = -16;
           out[idx + ch] = clamp255(cv + Math.round(amount * hp));
         }
       }

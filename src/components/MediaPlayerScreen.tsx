@@ -256,7 +256,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
   useEffect(() => {
     if (sharpSettleRef.current) window.clearTimeout(sharpSettleRef.current);
     setSharpVisible(false);
-    if (playing || zoom <= 1.05) return;
+    if (playing || zoom <= 1.01) return;
 
     sharpSettleRef.current = window.setTimeout(() => {
       const vid = videoRef.current;
@@ -286,7 +286,7 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
         customColor,
       });
       if (ok) setSharpVisible(true);
-    }, 220);
+    }, 120);
 
     return () => {
       if (sharpSettleRef.current) window.clearTimeout(sharpSettleRef.current);
@@ -468,14 +468,22 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
       ctx.putImageData(graded, 0, 0);
     }
 
-    canvas.toBlob((blob) => {
+    canvas.toBlob(async (blob) => {
       if (!blob) {
         onToast('Screenshot failed');
         return;
       }
       const base = video.name.replace(/\.[^.]+$/, '');
-      downloadBlob(blob, `${base}_shot_${Math.floor(vid.currentTime * 1000)}.png`);
-      onToast(`Screenshot saved (${canvas.width}×${canvas.height})`);
+      const res = await downloadBlob(blob, `${base}_shot_${Math.floor(vid.currentTime * 1000)}.png`);
+      if (!res.ok) {
+        onToast(`Screenshot failed: ${res.error ?? 'Storage error'}`);
+        return;
+      }
+      onToast(
+        res.location
+          ? `Saved to ${res.location}`
+          : `Screenshot saved (${canvas.width}×${canvas.height})`,
+      );
     }, 'image/png');
   }, [totalRot, customColor, gradePreset, video.name, onToast]);
 

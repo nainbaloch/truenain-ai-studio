@@ -323,9 +323,17 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
         if (!exportCancelledRef.current) {
           const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
           const base = video.name.replace(/\.[^.]+$/, '');
-          downloadBlob(blob, `${base}_merged.${ext}`);
+          const res = await downloadBlob(blob, `${base}_merged.${ext}`);
           setExportPct(100);
-          onToast(`Merged video saved (${ext.toUpperCase()})`);
+          if (!res.ok) {
+            onToast(`Save failed: ${res.error ?? 'Storage error'}`);
+          } else {
+            onToast(
+              res.location
+                ? `Saved to ${res.location}`
+                : `Merged video saved (${ext.toUpperCase()})`,
+            );
+          }
         }
       }
     } catch (err) {
@@ -346,7 +354,7 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#050A12] flex flex-col px-4 py-4">
+    <div className="min-h-dvh w-full bg-[#050A12] flex flex-col px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
       <div className="w-full max-w-[820px] mx-auto flex-1 flex flex-col gap-3">
         {/* Header */}
         <div className="flex items-center justify-between gap-3">
