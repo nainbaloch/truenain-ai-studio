@@ -23,6 +23,13 @@ import {
 import { gradeImageData } from '../engine/colorGrade';
 import { renderSharpViewport } from '../engine/sharpViewport';
 import {
+  enterFullscreen,
+  exitFullscreen,
+  isDomFullscreen,
+  setNativeFullscreen,
+  subscribeFullscreenChange,
+} from '../engine/fullscreen';
+import {
   computeDisplayScale,
   downloadBlob,
   fmtClock,
@@ -640,20 +647,47 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
     onToast(`Sharper candidate at Frame ${bestIdx + 1} (edge-score estimate)`);
   }, [duration, totalFrames, sourceFps, goToFrame, onToast]);
 
-  const toggleFullscreen = () => {
-    const el = containerRef.current;
-    if (!el) return;
-    if (!document.fullscreenElement) {
-      el.requestFullscreen?.().then(() => setFullscreen(true)).catch(() => {});
-    } else {
-      document.exitFullscreen?.().then(() => setFullscreen(false)).catch(() => {});
-    }
-  };
+  const fullscreenRef = useRef(false);
+  const domFsActiveRef = useRef(false);
 
   useEffect(() => {
-    const onFs = () => setFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFs);
-    return () => document.removeEventListener('fullscreenchange', onFs);
+    fullscreenRef.current = fullscreen;
+  }, [fullscreen]);
+
+  const toggleFullscreen = useCallback(() => {
+    if (!fullscreenRef.current) {
+      setFullscreen(true);
+      setControlsVisible(false);
+      onToast('Fullscreen ON — tap screen for controls');
+      void enterFullscreen(containerRef.current).then(() => {
+        domFsActiveRef.current = isDomFullscreen();
+      });
+    } else {
+      domFsActiveRef.current = false;
+      setFullscreen(false);
+      setControlsVisible(true);
+      void exitFullscreen();
+    }
+  }, [onToast]);
+
+  useEffect(() => {
+    const unsub = subscribeFullscreenChange((domFs) => {
+      if (domFs) {
+        domFsActiveRef.current = true;
+        setFullscreen(true);
+      } else if (domFsActiveRef.current) {
+        domFsActiveRef.current = false;
+        setNativeFullscreen(false);
+        setFullscreen(false);
+        setControlsVisible(true);
+      }
+    });
+    return () => {
+      unsub();
+      if (fullscreenRef.current || isDomFullscreen()) {
+        void exitFullscreen();
+      }
+    };
   }, []);
 
   const resetFrameToOriginal = () => {

@@ -43,6 +43,94 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Enable native Android immersive fullscreen
+        run: |
+          python3 - <<'PY'
+          import glob, os, re
+
+          matches = glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True)
+          if not matches:
+              print("MainActivity.java not found, skipping native fullscreen bridge.")
+              raise SystemExit(0)
+
+          path = matches[0]
+          with open(path, "r", encoding="utf-8") as f:
+              src = f.read()
+
+          m = re.search(r"package\s+([A-Za-z0-9_.]+);", src)
+          pkg = m.group(1) if m else "com.truenain.app"
+
+          java_code = f"""package {pkg};
+
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import android.webkit.JavascriptInterface;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {{
+              private boolean immersiveMode = false;
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {{
+                  super.onCreate(savedInstanceState);
+                  if (getBridge() != null && getBridge().getWebView() != null) {{
+                      getBridge().getWebView().addJavascriptInterface(new TrueNainNativeBridge(), "TrueNainNative");
+                  }}
+              }}
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {{
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus && immersiveMode) {{
+                      applyImmersive(true);
+                  }}
+              }}
+
+              private void applyImmersive(boolean enabled) {{
+                  immersiveMode = enabled;
+                  runOnUiThread(() -> {{
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {{
+                          WindowManager.LayoutParams attrs = getWindow().getAttributes();
+                          attrs.layoutInDisplayCutoutMode = enabled
+                              ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                              : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+                          getWindow().setAttributes(attrs);
+                      }}
+                      WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
+                          getWindow(),
+                          getWindow().getDecorView()
+                      );
+                      if (controller == null) return;
+                      controller.setSystemBarsBehavior(
+                          WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                      );
+                      if (enabled) {{
+                          controller.hide(WindowInsetsCompat.Type.systemBars());
+                      }} else {{
+                          controller.show(WindowInsetsCompat.Type.systemBars());
+                      }}
+                  }});
+              }}
+
+              public class TrueNainNativeBridge {{
+                  @JavascriptInterface
+                  public void setFullscreen(boolean enabled) {{
+                      applyImmersive(enabled);
+                  }}
+              }}
+          }}
+          """
+          lines = java_code.splitlines()
+          dedented = "\n".join(l[10:] if l.startswith("          ") else l for l in lines).strip() + "\n"
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(dedented)
+          print(f"Patched {path} with TrueNainNative fullscreen bridge.")
+          PY
+
       - name: Apply optimized TRUE NAIN launcher icons
         run: |
           if ! python3 -c "from PIL import Image" 2>/dev/null; then
@@ -140,6 +228,8 @@ jobs:
           # Capacitor & WebView JS bridge
           -keep class com.getcapacitor.** { *; }
           -keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }
+          -keep class com.truenain.app.MainActivity { *; }
+          -keep class com.truenain.app.MainActivity$* { *; }
           -keepclassmembers class * {
               @android.webkit.JavascriptInterface <methods>;
           }
@@ -152,7 +242,7 @@ jobs:
                   existing = f.read()
           except FileNotFoundError:
               pass
-          if "com.getcapacitor.**" not in existing:
+          if "com.truenain.app.MainActivity" not in existing:
               with open(proguard_path, "a", encoding="utf-8") as f:
                   f.write("\n" + "\n".join(line.strip() for line in keep_rules.splitlines()) + "\n")
           PY

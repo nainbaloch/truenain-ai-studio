@@ -38,6 +38,13 @@ import {
 } from '../engine/playbackMath';
 import { scoreFrameSharpness } from '../engine/sharpFrameScorer';
 import { renderSharpViewport } from '../engine/sharpViewport';
+import {
+  enterFullscreen,
+  exitFullscreen,
+  isDomFullscreen,
+  setNativeFullscreen,
+  subscribeFullscreenChange,
+} from '../engine/fullscreen';
 import { ControlsSheet, SheetTab } from './ControlsSheet';
 import { ColorCorrectionPanel } from './ColorCorrectionPanel';
 import { ThreeDotMenu } from './ThreeDotMenu';
@@ -351,20 +358,47 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
     [duration, scheduleHide],
   );
 
-  const toggleFullscreen = useCallback(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    if (!document.fullscreenElement) {
-      el.requestFullscreen?.().then(() => setFullscreen(true)).catch(() => {});
-    } else {
-      document.exitFullscreen?.().then(() => setFullscreen(false)).catch(() => {});
-    }
-  }, []);
+  const fullscreenRef = useRef(false);
+  const domFsActiveRef = useRef(false);
 
   useEffect(() => {
-    const onFsChange = () => setFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    fullscreenRef.current = fullscreen;
+  }, [fullscreen]);
+
+  const toggleFullscreen = useCallback(() => {
+    if (!fullscreenRef.current) {
+      setFullscreen(true);
+      setControlsVisible(false);
+      onToast('Fullscreen ON — tap screen for controls');
+      void enterFullscreen(containerRef.current).then(() => {
+        domFsActiveRef.current = isDomFullscreen();
+      });
+    } else {
+      domFsActiveRef.current = false;
+      setFullscreen(false);
+      setControlsVisible(true);
+      void exitFullscreen();
+    }
+  }, [onToast]);
+
+  useEffect(() => {
+    const unsub = subscribeFullscreenChange((domFs) => {
+      if (domFs) {
+        domFsActiveRef.current = true;
+        setFullscreen(true);
+      } else if (domFsActiveRef.current) {
+        domFsActiveRef.current = false;
+        setNativeFullscreen(false);
+        setFullscreen(false);
+        setControlsVisible(true);
+      }
+    });
+    return () => {
+      unsub();
+      if (fullscreenRef.current || isDomFullscreen()) {
+        void exitFullscreen();
+      }
+    };
   }, []);
 
   // Keyboard shortcuts
@@ -395,6 +429,8 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
         e.preventDefault();
         onPrevVideo();
       } else if (e.key.toLowerCase() === 'f') {
+        toggleFullscreen();
+      } else if (e.key === 'Escape' && fullscreenRef.current) {
         toggleFullscreen();
       }
     };
