@@ -85,6 +85,8 @@ interface StoredVideoRecord {
   width: number;
   height: number;
   fpsEstimate: number;
+  fpsEstimated?: boolean;
+  fpsIsVfr?: boolean;
   thumbUrl?: string;
   addedAt: number;
   blob: Blob;
@@ -123,6 +125,8 @@ export async function persistVideoToDb(item: VideoItem): Promise<void> {
     width: item.width,
     height: item.height,
     fpsEstimate: item.fpsEstimate,
+    fpsEstimated: item.fpsEstimated,
+    fpsIsVfr: item.fpsIsVfr,
     thumbUrl: item.thumbUrl,
     addedAt: item.addedAt,
     blob: item.file,
@@ -169,6 +173,8 @@ export async function loadVideosFromDb(): Promise<VideoItem[]> {
         width: r.width,
         height: r.height,
         fpsEstimate: r.fpsEstimate || 30,
+        fpsEstimated: r.fpsEstimated ?? true,
+        fpsIsVfr: r.fpsIsVfr ?? false,
         thumbUrl: r.thumbUrl,
         addedAt: r.addedAt,
       };

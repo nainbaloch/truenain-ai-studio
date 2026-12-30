@@ -34,6 +34,7 @@ import {
   downloadBlob,
   fmtClock,
   fmtPts,
+  formatFpsLabel,
   maxManualFps,
   normalizeDeg,
 } from '../engine/playbackMath';
@@ -1217,7 +1218,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
         {/* Info line */}
         <p className="text-[10.5px] sm:text-[11px] font-mono-tabular font-semibold text-[#00E5C8] drop-shadow px-0.5 truncate">
           F {frameIndex + 1} / {totalFrames} · {fmtPts(currentPtsSec)} / {fmtClock(duration)} ·{' '}
-          {manualFps > 0 ? `${manualFps} fps` : `${sourceFps.toFixed(1)} fps`} · {videoSize.w}×{videoSize.h}
+          {manualFps > 0 ? `${manualFps} fps` : formatFpsLabel(sourceFps, video.fpsEstimated, video.fpsIsVfr)} · {videoSize.w}×{videoSize.h}
         </p>
 
         {/* Frame seek bar */}
@@ -1470,7 +1471,9 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
             <p className="text-white/80 font-mono-tabular">Timestamp: {fmtPts(currentPtsSec)}</p>
             <p className="text-white/80 font-mono-tabular">Duration: {fmtClock(duration)}</p>
             <p className="text-white/80 font-mono-tabular">Resolution: {videoSize.w}×{videoSize.h}</p>
-            <p className="text-white/80 font-mono-tabular">FPS: {sourceFps.toFixed(2)} (Playback: {effectiveFps.toFixed(1)})</p>
+            <p className="text-white/80 font-mono-tabular">
+              FPS: {sourceFps.toFixed(2)}{video.fpsIsVfr ? ' (VFR est.)' : video.fpsEstimated ? ' (est.)' : ''} (Playback: {effectiveFps.toFixed(1)})
+            </p>
             <p className="text-white/80 font-mono-tabular">Rotation: {totalRot.toFixed(1)}°</p>
             <p className="text-white/80 font-mono-tabular">Zoom: {zoom.toFixed(2)}×</p>
           </div>

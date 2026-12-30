@@ -122,8 +122,188 @@ export function normalizeDeg(deg: number): number {
   return r < 0 ? r + 360 : r;
 }
 
+export const STANDARD_FPS = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60] as const;
+
+export interface FpsDetectionResult {
+  fps: number;
+  estimated: boolean;
+  isVfr: boolean;
+}
+
+export function computeTotalFrames(durationSec: number, fps: number): number {
+  if (!Number.isFinite(durationSec) || !Number.isFinite(fps) || durationSec <= 0 || fps <= 0) {
+    return 1;
+  }
+  return Math.max(1, Math.round(durationSec * fps));
+}
+
+export function splitIntoBatches<T>(items: T[], batchSize: number): T[][] {
+  if (items.length === 0) return [];
+  const size = Math.max(1, Math.floor(batchSize));
+  const batches: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    batches.push(items.slice(i, i + size));
+  }
+  return batches;
+}
+
+export function getRecommendedZipBatchSize(
+  width: number,
+  height: number,
+  format: 'jpeg' | 'png',
+): number {
+  const px = Math.max(0, width) * Math.max(0, height);
+  if (format === 'png') {
+    if (px >= 3840 * 2160) return 80;
+    if (px >= 1920 * 1080) return 150;
+    return 250;
+  }
+  if (px >= 3840 * 2160) return 200;
+  if (px >= 1920 * 1080) return 300;
+  return 400;
+}
+
+export function formatFpsLabel(fps: number, estimated?: boolean, isVfr?: boolean): string {
+  const rounded =
+    Math.abs(fps - Math.round(fps)) < 0.01 ? `${Math.round(fps)}` : fps.toFixed(2).replace(/\.?0+$/, '');
+  if (isVfr) return `${rounded} fps (VFR estimated)`;
+  if (estimated) return `${rounded} fps (estimated)`;
+  return `${rounded} fps`;
+}
+
 /**
- * Generates metadata and thumbnail for a user-selected video File using an offscreen video element.
+ * Classifies frame-interval deltas (in seconds) collected from decoded video frames.
+ * Snaps tight CFR streams to standard rates (23.976/24/25/29.97/30/50/59.94/60)
+ * and flags variable frame rate (VFR) or low-confidence measurements as estimated.
+ */
+export function classifyFrameDeltas(deltas: number[]): FpsDetectionResult {
+  const valid = deltas.filter((d) => Number.isFinite(d) && d > 0.004 && d < 0.25).sort((a, b) => a - b);
+  if (valid.length < 6) {
+    return { fps: 30, estimated: true, isVfr: false };
+  }
+
+  const pick = (q: number) => {
+    const pos = Math.min(valid.length - 1, Math.max(0, Math.floor(q * (valid.length - 1))));
+    return valid[pos];
+  };
+
+  const medianDt = pick(0.5);
+  const q25 = pick(0.25);
+  const q75 = pick(0.75);
+  const iqrRatio = medianDt > 0 ? (q75 - q25) / medianDt : 1;
+
+  let outliers = 0;
+  for (const d of valid) {
+    if (Math.abs(d - medianDt) / medianDt > 0.08) outliers += 1;
+  }
+  const outlierRatio = outliers / valid.length;
+  const isVfr = iqrRatio > 0.12 || outlierRatio > 0.18;
+
+  const rawFps = 1 / medianDt;
+  let nearest: number = STANDARD_FPS[0];
+  let bestDiff = Math.abs(rawFps - nearest);
+  for (const cand of STANDARD_FPS) {
+    const diff = Math.abs(rawFps - cand);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      nearest = cand;
+    }
+  }
+
+  const closeToStandard = bestDiff <= Math.max(0.45, nearest * 0.015);
+  const fps = closeToStandard ? nearest : Math.round(rawFps * 100) / 100;
+  const estimated = isVfr || !closeToStandard || valid.length < 10;
+
+  return { fps, estimated, isVfr };
+}
+
+/**
+ * Measures real frame rate from a local video URL using requestVideoFrameCallback.
+ * Always cleans up and falls back cleanly to an estimated FPS if unsupported or blocked.
+ */
+export async function detectVideoFps(
+  videoUrl: string,
+  durationSec: number,
+): Promise<FpsDetectionResult> {
+  return new Promise((resolve) => {
+    const video = document.createElement('video') as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: (now: number, meta: { mediaTime: number }) => void) => number;
+      cancelVideoFrameCallback?: (id: number) => void;
+    };
+
+    if (typeof video.requestVideoFrameCallback !== 'function') {
+      resolve({ fps: 30, estimated: true, isVfr: false });
+      return;
+    }
+
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.src = videoUrl;
+
+    let done = false;
+    let rvfcId: number | null = null;
+    let lastMediaTime: number | null = null;
+    const deltas: number[] = [];
+
+    const finish = (result: FpsDetectionResult) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      if (rvfcId !== null && typeof video.cancelVideoFrameCallback === 'function') {
+        try {
+          video.cancelVideoFrameCallback(rvfcId);
+        } catch {
+          // Ignore cancel errors
+        }
+      }
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+      resolve(result);
+    };
+
+    const timer = window.setTimeout(() => {
+      finish(classifyFrameDeltas(deltas));
+    }, 2200);
+
+    const onFrame = (_now: number, meta: { mediaTime: number }) => {
+      if (done) return;
+      if (typeof meta?.mediaTime === 'number') {
+        if (lastMediaTime !== null) {
+          const dt = meta.mediaTime - lastMediaTime;
+          if (dt > 0.004 && dt < 0.25) {
+            deltas.push(dt);
+          }
+        }
+        lastMediaTime = meta.mediaTime;
+      }
+
+      if (deltas.length >= 36) {
+        finish(classifyFrameDeltas(deltas));
+        return;
+      }
+      rvfcId = video.requestVideoFrameCallback!(onFrame);
+    };
+
+    const startSampling = () => {
+      if (done) return;
+      if (Number.isFinite(durationSec) && durationSec > 1) {
+        video.currentTime = Math.min(0.2, durationSec * 0.05);
+      }
+      rvfcId = video.requestVideoFrameCallback!(onFrame);
+      video.play().catch(() => {
+        finish({ fps: 30, estimated: true, isVfr: false });
+      });
+    };
+
+    video.onloadeddata = startSampling;
+    video.onerror = () => finish({ fps: 30, estimated: true, isVfr: false });
+  });
+}
+
+/**
+ * Generates metadata, thumbnail, and real FPS detection for a user-selected video File.
  */
 export async function probeVideoFile(
   file: File,
@@ -134,10 +314,17 @@ export async function probeVideoFile(
   width: number;
   height: number;
   fpsEstimate: number;
+  fpsEstimated: boolean;
+  fpsIsVfr: boolean;
   thumbUrl?: string;
 }> {
   const url = existingUrl ?? URL.createObjectURL(file);
-  return new Promise((resolve) => {
+  const baseMeta = await new Promise<{
+    durationSec: number;
+    width: number;
+    height: number;
+    thumbUrl?: string;
+  }>((resolve) => {
     const video = document.createElement('video');
     video.preload = 'metadata';
     video.muted = true;
@@ -154,14 +341,7 @@ export async function probeVideoFile(
       // Clean up temporary video element without revoking object URL
       video.removeAttribute('src');
       video.load();
-      resolve({
-        url,
-        durationSec,
-        width,
-        height,
-        fpsEstimate: 30,
-        thumbUrl,
-      });
+      resolve({ durationSec, width, height, thumbUrl });
     };
 
     const timer = window.setTimeout(() => finish(), 4000);
@@ -201,6 +381,15 @@ export async function probeVideoFile(
       finish();
     };
   });
+
+  const fpsInfo = await detectVideoFps(url, baseMeta.durationSec);
+  return {
+    url,
+    ...baseMeta,
+    fpsEstimate: fpsInfo.fps,
+    fpsEstimated: fpsInfo.estimated,
+    fpsIsVfr: fpsInfo.isVfr,
+  };
 }
 
 /** Converts a Uint8Array slice to base64 safely without call-stack overflow. */

@@ -224,6 +224,8 @@ export function App() {
           width: meta.width,
           height: meta.height,
           fpsEstimate: meta.fpsEstimate,
+          fpsEstimated: meta.fpsEstimated,
+          fpsIsVfr: meta.fpsIsVfr,
           thumbUrl: meta.thumbUrl,
           addedAt: Date.now(),
         };

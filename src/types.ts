@@ -22,6 +22,8 @@ export interface VideoItem {
   width: number;
   height: number;
   fpsEstimate: number;
+  fpsEstimated?: boolean;
+  fpsIsVfr?: boolean;
   thumbUrl?: string;
   addedAt: number;
 }
