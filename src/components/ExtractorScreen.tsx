@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import {
   ChevronLeft,
@@ -11,7 +11,15 @@ import {
 } from 'lucide-react';
 import { CustomColorCorrection, VideoItem } from '../types';
 import { gradeImageData } from '../engine/colorGrade';
-import { downloadBlob, normalizeDeg, parseFrameSelection } from '../engine/playbackMath';
+import {
+  computeTotalFrames,
+  downloadBlob,
+  formatFpsLabel,
+  getRecommendedZipBatchSize,
+  normalizeDeg,
+  parseFrameSelection,
+  splitIntoBatches,
+} from '../engine/playbackMath';
 
 interface ExtractorScreenProps {
   video: VideoItem;
@@ -37,127 +45,205 @@ export const ExtractorScreen: React.FC<ExtractorScreenProps> = ({
   const [rangeText, setRangeText] = useState('1,5,10,25-40');
   const [format, setFormat] = useState<'jpeg' | 'png'>('jpeg');
   const [exporting, setExporting] = useState(false);
-  const [progress, setProgress] = useState({ current: 0, total: 0 });
+  const [progress, setProgress] = useState({ part: 0, totalParts: 0, current: 0, total: 0 });
   const cancelRef = useRef(false);
 
   const sourceFps = video.fpsEstimate > 0 ? video.fpsEstimate : 30;
-  const totalFrames = Math.max(1, Math.round((video.durationSec || 0) * sourceFps));
+  const totalFrames = computeTotalFrames(video.durationSec || 0, sourceFps);
 
-  const runExport = async (indices: number[], fmt: 'jpeg' | 'png') => {
+  // Automatic cancel when the screen unmounts mid-export
+  useEffect(() => {
+    return () => {
+      cancelRef.current = true;
+    };
+  }, []);
+
+  /**
+   * Strict seek verification: resolves true only when the `seeked` event fires
+   * AND readyState >= 2. Retries once with a longer timeout. Frame 0 special case
+   * resolves when clamped <= 0.005 && currentTime <= 0.005 && readyState >= 2.
+   */
+  const seekVerified = async (vid: HTMLVideoElement, targetTime: number): Promise<boolean> => {
+    const attempt = (t: number, timeoutMs: number) =>
+      new Promise<boolean>((resolve) => {
+        const clamped = Math.max(0, Math.min(vid.duration || 0, t));
+        let settled = false;
+        const cleanup = () => {
+          vid.removeEventListener('seeked', onSeeked);
+          vid.removeEventListener('error', onError);
+          window.clearTimeout(timer);
+        };
+        const onSeeked = () => {
+          if (settled) return;
+          const atZero = clamped <= 0.005 && vid.currentTime <= 0.005;
+          if (vid.readyState >= 2 && (atZero || Math.abs(vid.currentTime - clamped) < 0.25)) {
+            settled = true;
+            cleanup();
+            resolve(true);
+          }
+          // Otherwise keep waiting: a stale position must not resolve true
+        };
+        const onError = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(false);
+        };
+        const timer = window.setTimeout(() => {
+          if (settled) return;
+          const atZero = clamped <= 0.005 && vid.currentTime <= 0.005 && vid.readyState >= 2;
+          settled = true;
+          cleanup();
+          resolve(atZero);
+        }, timeoutMs);
+        vid.addEventListener('seeked', onSeeked);
+        vid.addEventListener('error', onError);
+        try {
+          vid.currentTime = clamped;
+        } catch {
+          settled = true;
+          cleanup();
+          resolve(false);
+        }
+      });
+
+    // Attempt 1: 1500ms, Attempt 2: 2500ms
+    if (await attempt(targetTime, 1500)) return true;
+    return await attempt(targetTime, 2500);
+  };
+
+  const runExport = async (rawIndices: number[], fmt: 'jpeg' | 'png') => {
+    // Deduplicate and sort frame indices
+    const indices = Array.from(new Set(rawIndices)).sort((a, b) => a - b);
     if (indices.length === 0) {
       onToast('No valid frame indices selected');
       return;
     }
-    if (indices.length > 600) {
-      onToast('Limiting single ZIP batch to first 600 frames to stay memory-safe');
-      indices = indices.slice(0, 600);
-    }
 
     setExporting(true);
     cancelRef.current = false;
-    setProgress({ current: 0, total: indices.length });
 
-    const zip = new JSZip();
     const vid = document.createElement('video');
     vid.muted = true;
     vid.playsInline = true;
     vid.preload = 'auto';
     vid.src = video.url;
 
-    await new Promise<void>((resolve) => {
-      const timer = window.setTimeout(() => resolve(), 5000);
-      vid.onloadedmetadata = () => {
-        window.clearTimeout(timer);
-        resolve();
-      };
-      vid.onerror = () => {
-        window.clearTimeout(timer);
-        resolve();
-      };
-    });
+    let skippedFrames = 0;
 
-    const w = vid.videoWidth || 0;
-    const h = vid.videoHeight || 0;
-    if (w === 0 || h === 0) {
-      setExporting(false);
-      onToast('Could not read video dimensions for export');
-      return;
-    }
-
-    const swap = Math.abs(Math.sin((exportRotation * Math.PI) / 180)) >= 0.707;
-    const canvas = document.createElement('canvas');
-    canvas.width = swap ? h : w;
-    canvas.height = swap ? w : h;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-
-    const seekTo = (t: number) =>
-      new Promise<void>((resolve) => {
-        const clamped = Math.max(0, Math.min(vid.duration || 0, t));
-        const onSeeked = () => {
-          vid.removeEventListener('seeked', onSeeked);
+    try {
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(() => resolve(), 5000);
+        vid.onloadedmetadata = () => {
+          window.clearTimeout(timer);
           resolve();
         };
-        vid.addEventListener('seeked', onSeeked);
-        vid.currentTime = clamped;
-        window.setTimeout(() => {
-          vid.removeEventListener('seeked', onSeeked);
+        vid.onerror = () => {
+          window.clearTimeout(timer);
           resolve();
-        }, 500);
+        };
       });
 
-    const baseName = video.name.replace(/\.[^.]+$/, '');
-    const ext = fmt === 'png' ? 'png' : 'jpg';
-    const mime = fmt === 'png' ? 'image/png' : 'image/jpeg';
-
-    for (let i = 0; i < indices.length; i++) {
-      if (cancelRef.current) break;
-      const frameIdx = indices[i];
-      await seekTo(frameIdx / sourceFps);
-      if (ctx) {
-        ctx.save();
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.translate(canvas.width / 2, canvas.height / 2);
-        ctx.rotate((exportRotation * Math.PI) / 180);
-        ctx.drawImage(vid, -w / 2, -h / 2, w, h);
-        ctx.restore();
-
-        if (customColor || gradePreset > 0) {
-          const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const graded = gradeImageData(img, gradePreset, customColor, 1, true);
-          ctx.putImageData(graded, 0, 0);
-        }
-
-        const blob = await new Promise<Blob | null>((res) =>
-          canvas.toBlob(res, mime, fmt === 'jpeg' ? 0.94 : undefined),
-        );
-        if (blob) {
-          zip.file(`${baseName}_F${String(frameIdx + 1).padStart(5, '0')}.${ext}`, blob);
-        }
+      const w = vid.videoWidth || 0;
+      const h = vid.videoHeight || 0;
+      if (w === 0 || h === 0) {
+        onToast('Could not read video dimensions for export');
+        return;
       }
-      setProgress({ current: i + 1, total: indices.length });
-    }
 
-    vid.removeAttribute('src');
-    vid.load();
+      const swap = Math.abs(Math.sin((exportRotation * Math.PI) / 180)) >= 0.707;
+      const canvas = document.createElement('canvas');
+      canvas.width = swap ? h : w;
+      canvas.height = swap ? w : h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
-    if (cancelRef.current) {
+      const baseName = video.name.replace(/\.[^.]+$/, '');
+      const ext = fmt === 'png' ? 'png' : 'jpg';
+      const mime = fmt === 'png' ? 'image/png' : 'image/jpeg';
+
+      // Multi-part export sized by resolution/format (STORE keeps RAM low; PNG/JPEG are already compressed)
+      const batchSize = getRecommendedZipBatchSize(w, h, fmt);
+      const batches = splitIntoBatches(indices, batchSize);
+      const totalParts = batches.length;
+
+      for (let partIdx = 0; partIdx < totalParts; partIdx++) {
+        if (cancelRef.current) break;
+        const batch = batches[partIdx];
+        const zip = new JSZip();
+        setProgress({ part: partIdx + 1, totalParts, current: 0, total: batch.length });
+
+        for (let i = 0; i < batch.length; i++) {
+          if (cancelRef.current) break;
+          const frameIdx = batch[i];
+          const targetTime = Math.min(
+            (vid.duration || 0) - 0.001,
+            Math.max(0, frameIdx / sourceFps),
+          );
+          const ok = await seekVerified(vid, targetTime);
+          if (!ok) {
+            // Skip this frame rather than saving a stale previous frame under its number
+            skippedFrames++;
+            setProgress({ part: partIdx + 1, totalParts, current: i + 1, total: batch.length });
+            continue;
+          }
+          if (ctx) {
+            ctx.save();
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.translate(canvas.width / 2, canvas.height / 2);
+            ctx.rotate((exportRotation * Math.PI) / 180);
+            ctx.drawImage(vid, -w / 2, -h / 2, w, h);
+            ctx.restore();
+
+            if (customColor || gradePreset > 0) {
+              const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+              const graded = gradeImageData(img, gradePreset, customColor, 1, true);
+              ctx.putImageData(graded, 0, 0);
+            }
+
+            const blob = await new Promise<Blob | null>((res) =>
+              canvas.toBlob(res, mime, fmt === 'jpeg' ? 0.94 : undefined),
+            );
+            if (blob) {
+              zip.file(`${baseName}_F${String(frameIdx + 1).padStart(5, '0')}.${ext}`, blob);
+            }
+          }
+          setProgress({ part: partIdx + 1, totalParts, current: i + 1, total: batch.length });
+        }
+
+        if (cancelRef.current) break;
+
+        // Skip empty parts (e.g. every frame in this batch was skipped)
+        if (Object.keys(zip.files).length === 0) continue;
+
+        const singlePart = totalParts === 1;
+        const zipName = singlePart
+          ? `${baseName}_frames.zip`
+          : `${baseName}_frames_part${partIdx + 1}of${totalParts}.zip`;
+
+        const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+        const res = await downloadBlob(zipBlob, zipName);
+        if (!res.ok) {
+          onToast(`ZIP save failed (${zipName}): ${res.error ?? 'Storage error'}`);
+          return;
+        }
+        onToast(res.location ? `Saved to ${res.location}` : `Exported part ${partIdx + 1}/${totalParts}`);
+      }
+
+      if (cancelRef.current) {
+        onToast('Frame export cancelled');
+        return;
+      }
+      if (skippedFrames > 0) {
+        onToast(`Export finished with ${skippedFrames} skipped frame${skippedFrames === 1 ? '' : 's'} (seek failed)`);
+      }
+    } catch (err) {
+      onToast(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      // Temp video element is always cleaned up and exporting state always resets
+      vid.removeAttribute('src');
+      vid.load();
       setExporting(false);
-      onToast('Frame export cancelled');
-      return;
     }
-
-    const zipBlob = await zip.generateAsync({ type: 'blob' });
-    const res = await downloadBlob(zipBlob, `${baseName}_frames.zip`);
-    setExporting(false);
-    if (!res.ok) {
-      onToast(`ZIP save failed: ${res.error ?? 'Storage error'}`);
-      return;
-    }
-    onToast(
-      res.location
-        ? `Saved to ${res.location}`
-        : `Exported ${indices.length} frames to ZIP`,
-    );
   };
 
   return (
@@ -168,7 +254,7 @@ export const ExtractorScreen: React.FC<ExtractorScreenProps> = ({
             FRAME EXTRACTOR
           </h1>
           <p className="text-[12px] text-[#9E9E9E] mt-1 font-mono-tabular">
-            {video.name} · {totalFrames} samples · {sourceFps.toFixed(1)} fps
+            {video.name} · {totalFrames} samples · {formatFpsLabel(sourceFps, video.fpsEstimated, video.fpsIsVfr)} fps
           </p>
         </div>
 
@@ -279,7 +365,7 @@ export const ExtractorScreen: React.FC<ExtractorScreenProps> = ({
         </div>
 
         <p className="text-[12px] text-[#9E9E9E]">
-          Custom examples: <span className="font-mono-tabular text-white/75">1,5,10,25-100</span> (1-based). Active Quality Look is baked into exported files.
+          Custom examples: <span className="font-mono-tabular text-white/75">1,5,10,25-100</span> (1-based). Active Quality Look is baked into exported files. Large exports are split into multiple ZIP parts automatically.
         </p>
 
         {/* Export Progress */}
@@ -287,7 +373,9 @@ export const ExtractorScreen: React.FC<ExtractorScreenProps> = ({
           <div className="p-4 rounded-2xl bg-[#161B22] border border-[#00E5C8]/40 space-y-2.5">
             <div className="flex items-center justify-between text-xs">
               <span className="text-white font-semibold font-mono-tabular">
-                Exporting {progress.current} / {progress.total}
+                {progress.totalParts > 1
+                  ? `Part ${progress.part}/${progress.totalParts} · Frame ${progress.current} / ${progress.total}`
+                  : `Frame ${progress.current} / ${progress.total}`}
               </span>
               <button
                 type="button"
