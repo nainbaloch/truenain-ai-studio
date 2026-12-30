@@ -35,6 +35,7 @@ import {
   fmtClock,
   fmtPts,
   maxManualFps,
+  formatFpsLabel,
   normalizeDeg,
 } from '../engine/playbackMath';
 import { scoreFrameSharpness } from '../engine/sharpFrameScorer';
@@ -109,6 +110,8 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
   const holdBoostRef = useRef(false);
 
   const sourceFps = video.fpsEstimate > 0 ? video.fpsEstimate : 30;
+  const fpsEstimated = video.fpsEstimated;
+  const fpsIsVfr = video.fpsIsVfr;
   const [duration, setDuration] = useState(video.durationSec || 0);
   const [videoSize, setVideoSize] = useState({ w: video.width || 1280, h: video.height || 720 });
   const [containerSize, setContainerSize] = useState({ w: 1280, h: 720 });
@@ -1217,7 +1220,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
         {/* Info line */}
         <p className="text-[10.5px] sm:text-[11px] font-mono-tabular font-semibold text-[#00E5C8] drop-shadow px-0.5 truncate">
           F {frameIndex + 1} / {totalFrames} · {fmtPts(currentPtsSec)} / {fmtClock(duration)} ·{' '}
-          {manualFps > 0 ? `${manualFps} fps` : `${sourceFps.toFixed(1)} fps`} · {videoSize.w}×{videoSize.h}
+          {manualFps > 0 ? `${manualFps} fps` : `${formatFpsLabel(sourceFps, fpsEstimated, fpsIsVfr)} fps`} · {videoSize.w}×{videoSize.h}
         </p>
 
         {/* Frame seek bar */}
@@ -1470,7 +1473,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
             <p className="text-white/80 font-mono-tabular">Timestamp: {fmtPts(currentPtsSec)}</p>
             <p className="text-white/80 font-mono-tabular">Duration: {fmtClock(duration)}</p>
             <p className="text-white/80 font-mono-tabular">Resolution: {videoSize.w}×{videoSize.h}</p>
-            <p className="text-white/80 font-mono-tabular">FPS: {sourceFps.toFixed(2)} (Playback: {effectiveFps.toFixed(1)})</p>
+            <p className="text-white/80 font-mono-tabular">FPS: {formatFpsLabel(sourceFps, fpsEstimated, fpsIsVfr)} (Playback: {effectiveFps.toFixed(1)})</p>
             <p className="text-white/80 font-mono-tabular">Rotation: {totalRot.toFixed(1)}°</p>
             <p className="text-white/80 font-mono-tabular">Zoom: {zoom.toFixed(2)}×</p>
           </div>

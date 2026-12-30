@@ -275,3 +275,250 @@ export async function downloadBlob(
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
+
+// ── Phase 2: Real FPS Detection & VFR ──────────────────────────────
+
+export const STANDARD_FPS = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60] as const;
+
+export function computeTotalFrames(durationSec: number, fps: number): number {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return 0;
+  if (!Number.isFinite(fps) || fps <= 0) return 0;
+  return Math.max(1, Math.round(durationSec * fps));
+}
+
+export function splitIntoBatches<T>(items: T[], batchSize: number): T[][] {
+  if (batchSize <= 0) return [];
+  const batches: T[][] = [];
+  for (let i = 0; i < items.length; i += batchSize) {
+    batches.push(items.slice(i, i + batchSize));
+  }
+  return batches;
+}
+
+export function getRecommendedZipBatchSize(width: number, height: number, format: 'jpeg' | 'png'): number {
+  const is4K = (width >= 3840 || height >= 2160);
+  const is1080p = (width >= 1920 && height >= 1080);
+  if (format === 'png') {
+    if (is4K) return 80;
+    if (is1080p) return 150;
+    return 250;
+  }
+  if (is4K) return 200;
+  if (is1080p) return 300;
+  return 400;
+}
+
+export function formatFpsLabel(fps: number, estimated?: boolean, isVfr?: boolean): string {
+  let label = fps.toFixed(2);
+  const parts: string[] = [];
+  if (isVfr) parts.push('VFR');
+  if (estimated) parts.push('est.');
+  if (parts.length > 0) {
+    label += ` (${parts.join(' ')})`;
+  }
+  return label;
+}
+
+export interface FpsDetectionResult {
+  fps: number;
+  fpsEstimated: boolean;
+  fpsIsVfr: boolean;
+}
+
+export function classifyFrameDeltas(
+  deltas: number[],
+): { fps: number; estimated: boolean; isVfr: boolean } {
+  const valid = deltas.filter((dt) => dt > 0.004 && dt < 0.25);
+  if (valid.length < 6) {
+    return { fps: 30, estimated: true, isVfr: false };
+  }
+  const sorted = [...valid].sort((a, b) => a - b);
+  const n = sorted.length;
+  const median = n % 2 === 0
+    ? (sorted[n / 2 - 1] + sorted[n / 2]) / 2
+    : sorted[Math.floor(n / 2)];
+  const q1Idx = Math.floor(n * 0.25);
+  const q3Idx = Math.floor(n * 0.75);
+  const q1 = sorted[q1Idx];
+  const q3 = sorted[q3Idx];
+  const iqr = q3 - q1;
+  const lowerBound = q1 - 1.5 * iqr;
+  const upperBound = q3 + 1.5 * iqr;
+  const outliers = valid.filter((dt) => dt < lowerBound || dt > upperBound);
+  const outlierRatio = outliers.length / valid.length;
+  const iqrRatio = iqr;
+  const isVfr = iqrRatio > 0.12 || outlierRatio > 0.18;
+  const medianFps = 1 / median;
+  const closeToStandard = STANDARD_FPS.some((sf) => Math.abs(medianFps - sf) < Math.max(0.45, sf * 0.015));
+  const estimated = isVfr || !closeToStandard || valid.length < 10;
+  let finalFps = medianFps;
+  if (!isVfr && closeToStandard) {
+    finalFps = STANDARD_FPS.reduce((prev, curr) => {
+      return Math.abs(curr - medianFps) < Math.abs(prev - medianFps) ? curr : prev;
+    });
+  }
+  return { fps: Math.round(finalFps * 100) / 100, estimated, isVfr };
+}
+
+export async function detectVideoFps(
+  videoUrl: string,
+  durationSec: number,
+): Promise<FpsDetectionResult> {
+  return new Promise((resolve) => {
+    const video = document.createElement('video');
+    video.preload = 'auto';
+    video.muted = true;
+    video.playsInline = true;
+    video.src = videoUrl;
+    video.crossOrigin = 'anonymous';
+    const deltas: number[] = [];
+    let lastMediaTime = -1;
+    let timeoutId: number | null = null;
+    let rvfcId: number | null = null;
+    let resolved = false;
+    const fallback = () => {
+      if (resolved) return;
+      resolved = true;
+      cleanup();
+      resolve({ fps: 30, fpsEstimated: true, fpsIsVfr: false });
+    };
+    const cleanup = () => {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+      if (rvfcId !== null && video.cancelVideoFrameCallback) {
+        video.cancelVideoFrameCallback(rvfcId);
+      }
+      video.removeAttribute('src');
+      video.load();
+    };
+    const tryResolve = () => {
+      if (resolved) return;
+      if (deltas.length >= 36 || timeoutId === null) {
+        const result = classifyFrameDeltas(deltas);
+        resolved = true;
+        cleanup();
+        resolve({
+          fps: result.fps,
+          fpsEstimated: result.estimated,
+          fpsIsVfr: result.isVfr,
+        });
+      }
+    };
+    const onFrame = (now: number, meta: { mediaTime: number }) => {
+      if (resolved) return;
+      if (lastMediaTime < 0) {
+        lastMediaTime = meta.mediaTime;
+        if (rvfcId !== null && video.cancelVideoFrameCallback) {
+          video.cancelVideoFrameCallback(rvfcId);
+        }
+        rvfcId = video.requestVideoFrameCallback(onFrame);
+        return;
+      }
+      const dt = meta.mediaTime - lastMediaTime;
+      if (dt > 0) {
+        deltas.push(dt);
+      }
+      lastMediaTime = meta.mediaTime;
+      if (rvfcId !== null && video.cancelVideoFrameCallback) {
+        video.cancelVideoFrameCallback(rvfcId);
+      }
+      rvfcId = video.requestVideoFrameCallback(onFrame);
+      tryResolve();
+    };
+    video.addEventListener('loadeddata', () => {
+      if (resolved) return;
+      timeoutId = window.setTimeout(() => {
+        tryResolve();
+      }, 2200) as unknown as number;
+      if (typeof video.requestVideoFrameCallback === 'function') {
+        rvfcId = video.requestVideoFrameCallback(onFrame);
+      } else {
+        fallback();
+      }
+    });
+    video.addEventListener('error', () => {
+      fallback();
+    });
+  });
+}
+
+export interface VideoProbeResult {
+  url: string;
+  durationSec: number;
+  width: number;
+  height: number;
+  fpsEstimate: number;
+  fpsEstimated: boolean;
+  fpsIsVfr: boolean;
+  thumbUrl?: string;
+}
+
+export async function probeVideoFile(
+  file: File,
+  existingUrl?: string,
+): Promise<VideoProbeResult> {
+  const url = existingUrl ?? URL.createObjectURL(file);
+  return new Promise((resolve) => {
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.muted = true;
+    video.playsInline = true;
+    video.src = url;
+    let done = false;
+    const finish = (thumbUrl?: string, fpsEst = 30, fpsEstimated = true, fpsIsVfr = false) => {
+      if (done) return;
+      done = true;
+      const durationSec = Number.isFinite(video.duration) ? video.duration : 0;
+      const width = video.videoWidth || 0;
+      const height = video.videoHeight || 0;
+      video.removeAttribute('src');
+      video.load();
+      resolve({
+        url,
+        durationSec,
+        width,
+        height,
+        fpsEstimate: fpsEst,
+        fpsEstimated,
+        fpsIsVfr,
+        thumbUrl,
+      });
+    };
+    const timer = window.setTimeout(() => finish(), 4000);
+    video.onloadedmetadata = async () => {
+      window.clearTimeout(timer);
+      try {
+        const fpsResult = await detectVideoFps(url, video.duration || 0);
+        const seekTarget = Math.min(0.5, Math.max(0, (video.duration || 0) * 0.1));
+        if (seekTarget > 0) {
+          video.currentTime = seekTarget;
+        } else {
+          finish(undefined, fpsResult.fps, fpsResult.fpsEstimated, fpsResult.fpsIsVfr);
+        }
+      } catch {
+        finish(undefined, 30, true, false);
+      }
+    };
+    video.onseeked = () => {
+      if (done) return;
+      try {
+        const w = 224;
+        const h = Math.max(126, Math.round((video.videoHeight / (video.videoWidth || 1)) * w));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(video, 0, 0, w, h);
+          finish(canvas.toDataURL('image/jpeg', 0.72));
+          return;
+        }
+      } catch {
+      }
+      finish(undefined);
+    };
+    video.onerror = () => {
+      window.clearTimeout(timer);
+      finish(undefined, 30, true, false);
+    };
+  });
+}
