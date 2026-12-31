@@ -124,9 +124,12 @@ export const ExtractorScreen: React.FC<ExtractorScreenProps> = ({
           };
           const onSeeked = () => {
             if (settled) return;
-            settled = true;
-            cleanup();
-            resolve(videoEl.readyState >= 2);
+            const atZero = clamped <= 0.005 && videoEl.currentTime <= 0.005;
+            if (videoEl.readyState >= 2 && (atZero || Math.abs(videoEl.currentTime - clamped) < 0.25)) {
+              settled = true;
+              cleanup();
+              resolve(true);
+            }
           };
           const onError = () => {
             if (settled) return;
@@ -138,7 +141,11 @@ export const ExtractorScreen: React.FC<ExtractorScreenProps> = ({
             if (settled) return;
             settled = true;
             cleanup();
-            resolve(false);
+            resolve(
+              clamped <= 0.005 &&
+                videoEl.currentTime <= 0.005 &&
+                videoEl.readyState >= 2,
+            );
           }, timeoutMs);
 
           videoEl.addEventListener('seeked', onSeeked);
