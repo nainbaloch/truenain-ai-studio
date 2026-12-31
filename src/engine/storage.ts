@@ -144,6 +144,7 @@ export async function persistVideoToDb(item: VideoItem): Promise<'saved' | 'too_
   });
   db.close();
   return 'saved';
+}
 
 export async function loadVideosFromDb(): Promise<VideoItem[]> {
   const db = await openDb();

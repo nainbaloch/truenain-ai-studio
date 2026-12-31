@@ -303,7 +303,7 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
           throw new Error('Could not play video range for merge');
         }
 
-        await new Promise<void>((resolve) => {
+        await new Promise<void>((resolve, reject) => {
           let lastTime = videoEl.currentTime;
           let lastProgressAt = Date.now();
           const check = () => {
