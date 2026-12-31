@@ -110,12 +110,14 @@ function openDb(): Promise<IDBDatabase | null> {
   });
 }
 
-export async function persistVideoToDb(item: VideoItem): Promise<void> {
-  if (!item.file) return;
-  // Cap IndexedDB auto-persist at 250 MB per video so browser quota stays safe
-  if (item.size > 250 * 1024 * 1024) return;
+export const MAX_PERSIST_VIDEO_BYTES = 250 * 1024 * 1024;
+
+export async function persistVideoToDb(item: VideoItem): Promise<'saved' | 'too_large' | 'error'> {
+  if (!item.file) return 'error';
+  // Cap IndexedDB auto-persist at 250 MB per video so device storage stays safe
+  if (item.size > MAX_PERSIST_VIDEO_BYTES) return 'too_large';
   const db = await openDb();
-  if (!db) return;
+  if (!db) return 'error';
   const record: StoredVideoRecord = {
     id: item.id,
     name: item.name,
@@ -131,17 +133,18 @@ export async function persistVideoToDb(item: VideoItem): Promise<void> {
     addedAt: item.addedAt,
     blob: item.file,
   };
-  await new Promise<void>((resolve) => {
+  const status = await new Promise<'saved' | 'error'>((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       tx.objectStore(STORE_NAME).put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
+      tx.oncomplete = () => resolve('saved');
+      tx.onerror = () => resolve('error');
     } catch {
-      resolve();
+      resolve('error');
     }
   });
   db.close();
+  return status;
 }
 
 export async function loadVideosFromDb(): Promise<VideoItem[]> {

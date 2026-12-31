@@ -14,6 +14,7 @@ import {
   getResumePosition,
   getSeekStepPref,
   loadVideosFromDb,
+  MAX_PERSIST_VIDEO_BYTES,
   persistVideoToDb,
   resetAllSettingsPrefs,
   saveAutoNextPref,
@@ -211,6 +212,7 @@ export function App() {
       }
 
       const added: VideoItem[] = [];
+      let largeCount = 0;
       for (const file of files) {
         const meta = await probeVideoFile(file);
         const item: VideoItem = {
@@ -230,11 +232,22 @@ export function App() {
           addedAt: Date.now(),
         };
         added.push(item);
+        if (item.size > MAX_PERSIST_VIDEO_BYTES) {
+          largeCount += 1;
+        }
         persistVideoToDb(item).catch(() => {});
       }
 
       setVideos((prev) => [...prev, ...added]);
-      showToast(`Added ${added.length} ${added.length === 1 ? 'video' : 'videos'}`);
+      if (largeCount > 0) {
+        if (added.length === 1) {
+          showToast('Video over 250 MB: opened for this session only (not saved in library)');
+        } else {
+          showToast(`Added ${added.length} videos (${largeCount} over 250 MB won't be saved in library)`);
+        }
+      } else {
+        showToast(`Added ${added.length} ${added.length === 1 ? 'video' : 'videos'}`);
+      }
 
       if (openFirstInCurrentMode && added.length > 0) {
         const first = added[0];

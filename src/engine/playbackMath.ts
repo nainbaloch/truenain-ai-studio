@@ -418,6 +418,12 @@ export async function downloadBlob(
     try {
       const mime = blob.type || 'application/octet-stream';
       token = native.startSaveFile(filename, mime);
+      if (token === 'PERMISSION_REQUIRED') {
+        return {
+          ok: false,
+          error: 'Allow storage permission to save to Gallery, then try again',
+        };
+      }
       if (!token) {
         return { ok: false, error: 'Could not create file in storage' };
       }

@@ -127,6 +127,9 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
   const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
   const tapTimerRef = useRef<number | null>(null);
   const seekFlashTimerRef = useRef<number | null>(null);
+  const stepTimerRef = useRef<number | null>(null);
+  const stepModeRef = useRef(false);
+  const prevStepSpeedRef = useRef(false);
 
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(initialPositionSec);
@@ -225,21 +228,94 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
       if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
       if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
       if (seekFlashTimerRef.current) window.clearTimeout(seekFlashTimerRef.current);
+      if (stepTimerRef.current) window.clearInterval(stepTimerRef.current);
     };
   }, []);
 
-  // Apply playback speed (including long-press 2x boost)
+  // Apply playback speed (true frame-stepping for 0.05x since browsers clamp below 0.0625)
+  const isStepSlowMo = effectiveSpeed(PLAYBACK_SPEEDS[speedIndex], holdBoost) < 0.0625;
+
   useEffect(() => {
     const vid = videoRef.current;
     if (!vid) return;
+    stepModeRef.current = isStepSlowMo;
+
+    if (stepTimerRef.current) {
+      window.clearInterval(stepTimerRef.current);
+      stepTimerRef.current = null;
+    }
+
+    if (isStepSlowMo) {
+      const wasPlaying = !vid.paused || playing;
+      if (!prevStepSpeedRef.current) {
+        onToast('0.05× uses real frame-stepping (muted)');
+      }
+      prevStepSpeedRef.current = true;
+      vid.pause();
+      if (wasPlaying) {
+        setPlaying(true);
+      }
+      return;
+    }
+
+    const wasStepMode = prevStepSpeedRef.current;
+    prevStepSpeedRef.current = false;
     const rate = effectiveSpeed(PLAYBACK_SPEEDS[speedIndex], holdBoost);
     try {
       vid.playbackRate = rate;
     } catch {
-      // Some browsers clamp below 0.0625; handled gracefully
       vid.playbackRate = Math.max(0.0625, Math.min(16, rate));
     }
-  }, [speedIndex, holdBoost, video.id]);
+    if (wasStepMode && playing) {
+      vid.play().catch(() => {});
+    }
+  }, [speedIndex, holdBoost, video.id, isStepSlowMo, onToast, playing]);
+
+  // Real 0.05x frame-stepping loop (advances 1 frame at exact 20x interval)
+  useEffect(() => {
+    if (!isStepSlowMo || !playing) {
+      if (stepTimerRef.current) {
+        window.clearInterval(stepTimerRef.current);
+        stepTimerRef.current = null;
+      }
+      return;
+    }
+    const fps = video.fpsEstimate > 0 ? video.fpsEstimate : 30;
+    const frameSec = 1 / fps;
+    const intervalMs = Math.max(40, Math.round(1000 / (fps * 0.05)));
+
+    stepTimerRef.current = window.setInterval(() => {
+      const vid = videoRef.current;
+      if (!vid) return;
+      const dur = vid.duration || duration || 0;
+      let next = vid.currentTime + frameSec;
+      if (abEnabled && abStart !== null && abEnd !== null && next >= abEnd) {
+        next = abStart;
+      } else if (dur > 0 && next >= dur) {
+        if (abEnabled && abStart !== null) {
+          next = abStart;
+        } else {
+          vid.currentTime = dur;
+          setCurrentTime(dur);
+          setPlaying(false);
+          setControlsVisible(true);
+          if (autoNextEnabled && hasNext) {
+            window.setTimeout(() => onNextVideo(), 800);
+          }
+          return;
+        }
+      }
+      vid.currentTime = next;
+      setCurrentTime(next);
+    }, intervalMs);
+
+    return () => {
+      if (stepTimerRef.current) {
+        window.clearInterval(stepTimerRef.current);
+        stepTimerRef.current = null;
+      }
+    };
+  }, [isStepSlowMo, playing, video.fpsEstimate, duration, abEnabled, abStart, abEnd, autoNextEnabled, hasNext, onNextVideo]);
 
   // Save position periodically
   useEffect(() => {
@@ -330,14 +406,22 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
   const togglePlay = useCallback(() => {
     const vid = videoRef.current;
     if (!vid) return;
-    if (vid.paused) {
+    if (stepModeRef.current) {
+      setPlaying((p) => {
+        if (!p && (vid.duration || duration || 0) > 0 && vid.currentTime >= (vid.duration || duration) - 0.02) {
+          vid.currentTime = 0;
+          setCurrentTime(0);
+        }
+        return !p;
+      });
+    } else if (vid.paused) {
       vid.play().catch(() => {});
     } else {
       vid.pause();
     }
     setControlsVisible(true);
     scheduleHide();
-  }, [scheduleHide]);
+  }, [duration, scheduleHide]);
 
   const seekBy = useCallback(
     (deltaSec: number, showFlash = false) => {
@@ -844,10 +928,18 @@ export const MediaPlayerScreen: React.FC<MediaPlayerScreenProps> = ({
               v.currentTime = initialPositionSec;
               setCurrentTime(initialPositionSec);
             }
-            v.play().catch(() => {});
+            if (stepModeRef.current) {
+              setPlaying(true);
+            } else {
+              v.play().catch(() => {});
+            }
           }}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
+          onPlay={() => {
+            if (!stepModeRef.current) setPlaying(true);
+          }}
+          onPause={() => {
+            if (!stepModeRef.current) setPlaying(false);
+          }}
           onTimeUpdate={(e) => {
             const t = e.currentTarget.currentTime;
             setCurrentTime(t);

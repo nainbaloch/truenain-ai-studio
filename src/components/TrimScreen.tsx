@@ -218,6 +218,9 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
       }
 
       const hasAudio = stream.getAudioTracks().length > 0;
+      if (!hasAudio) {
+        onToast('Note: Merged output will have no audio track');
+      }
       const preferredTypes = hasAudio
         ? [
             'video/mp4;codecs=avc1.640028,mp4a.40.2',
@@ -286,18 +289,43 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
           recorder.resume();
         }
 
+        let playOk = false;
         try {
           await videoEl.play();
+          playOk = true;
         } catch {
           videoEl.muted = true;
-          await videoEl.play().catch(() => {});
+          try {
+            await videoEl.play();
+            playOk = true;
+          } catch {
+            playOk = false;
+          }
         }
 
-        await new Promise<void>((resolve) => {
+        if (!playOk) {
+          videoEl.pause();
+          if (recorder.state === 'recording') recorder.pause();
+          throw new Error('Could not play video range for merge');
+        }
+
+        await new Promise<void>((resolve, reject) => {
+          let lastTime = videoEl.currentTime;
+          let lastProgressAt = Date.now();
           const check = () => {
             if (exportCancelledRef.current) {
               videoEl.pause();
               resolve();
+              return;
+            }
+            const now = Date.now();
+            if (Math.abs(videoEl.currentTime - lastTime) > 0.005) {
+              lastTime = videoEl.currentTime;
+              lastProgressAt = now;
+            } else if (now - lastProgressAt > 6000) {
+              videoEl.pause();
+              if (recorder.state === 'recording') recorder.pause();
+              reject(new Error('Merge stalled — playback stopped advancing'));
               return;
             }
             const curProg = completedSec + Math.max(0, videoEl.currentTime - r.startSec);
@@ -328,10 +356,11 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
           if (!res.ok) {
             onToast(`Save failed: ${res.error ?? 'Storage error'}`);
           } else {
+            const audioNote = hasAudio ? '' : ' (no audio)';
             onToast(
               res.location
-                ? `Saved to ${res.location}`
-                : `Merged video saved (${ext.toUpperCase()})`,
+                ? `Saved to ${res.location}${audioNote}`
+                : `Merged video saved (${ext.toUpperCase()})${audioNote}`,
             );
           }
         }
@@ -347,9 +376,7 @@ export const TrimScreen: React.FC<TrimScreenProps> = ({
         src.removeAttribute('src');
         src.load();
       }
-      if (!exportCancelledRef.current) {
-        setExporting(false);
-      }
+      setExporting(false);
     }
   };
 

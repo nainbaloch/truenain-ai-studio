@@ -147,7 +147,7 @@ jobs:
       - name: Enable native Android immersive fullscreen and file saving
         run: |
           python3 - <<'PY'
-          import glob, re
+          import glob, os, re
 
           matches = glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True)
           if not matches:
@@ -164,8 +164,10 @@ jobs:
 
           java_code = f"""package {pkg};
 
+          import android.Manifest;
           import android.content.ContentResolver;
           import android.content.ContentValues;
+          import android.content.pm.PackageManager;
           import android.media.MediaScannerConnection;
           import android.net.Uri;
           import android.os.Build;
@@ -175,6 +177,7 @@ jobs:
           import android.util.Base64;
           import android.view.WindowManager;
           import android.webkit.JavascriptInterface;
+          import androidx.core.app.ActivityCompat;
           import androidx.core.view.WindowCompat;
           import androidx.core.view.WindowInsetsCompat;
           import androidx.core.view.WindowInsetsControllerCompat;
@@ -308,6 +311,16 @@ jobs:
                               save.isMediaStore = true;
                               save.displayPath = relDir + "/" + filename;
                           }} else {{
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                                  && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                      != PackageManager.PERMISSION_GRANTED) {{
+                                  runOnUiThread(() -> ActivityCompat.requestPermissions(
+                                      MainActivity.this,
+                                      new String[] {{ Manifest.permission.WRITE_EXTERNAL_STORAGE }},
+                                      1001
+                                  ));
+                                  return "PERMISSION_REQUIRED";
+                              }}
                               String baseDir;
                               if (mime.startsWith("image/")) {{
                                   baseDir = Environment.DIRECTORY_PICTURES;
@@ -317,7 +330,7 @@ jobs:
                                   baseDir = Environment.DIRECTORY_DOWNLOADS;
                               }}
                               File dir = new File(Environment.getExternalStoragePublicDirectory(baseDir), "TRUE NAIN");
-                              if (!dir.exists()) dir.mkdirs();
+                              if (!dir.exists() && !dir.mkdirs()) return "";
                               File outFile = new File(dir, filename);
                               save.file = outFile;
                               save.out = new FileOutputStream(outFile);
@@ -406,10 +419,33 @@ jobs:
           with open(path, "w", encoding="utf-8") as f:
               f.write(dedented)
 
-          for marker in ["TrueNainNativeBridge", "setFullscreen", "startSaveFile", "appendSaveChunk", "finishSaveFile", "abortSaveFile"]:
+          for marker in ["TrueNainNativeBridge", "setFullscreen", "startSaveFile", "appendSaveChunk", "finishSaveFile", "abortSaveFile", "PERMISSION_REQUIRED"]:
               if marker not in dedented:
                   raise SystemExit(f"ERROR: Patched {path} is missing required marker '{marker}'.")
           print(f"Patched and verified {path} with TrueNainNative fullscreen + MediaStore save bridge.")
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          if not os.path.isfile(manifest_path):
+              raise SystemExit(f"ERROR: {manifest_path} not found.")
+          with open(manifest_path, "r", encoding="utf-8") as mf:
+              manifest = mf.read()
+          perm_tag = '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />'
+          if "android.permission.WRITE_EXTERNAL_STORAGE" not in manifest:
+              manifest, count = re.subn(
+                  r'(\s*<application\b)',
+                  f"\n    {perm_tag}\\1",
+                  manifest,
+                  count=1,
+              )
+              if count != 1:
+                  raise SystemExit("ERROR: Failed to insert WRITE_EXTERNAL_STORAGE permission into AndroidManifest.xml.")
+              with open(manifest_path, "w", encoding="utf-8") as mf:
+                  mf.write(manifest)
+          with open(manifest_path, "r", encoding="utf-8") as mf:
+              final_manifest = mf.read()
+          if "android.permission.WRITE_EXTERNAL_STORAGE" not in final_manifest:
+              raise SystemExit("ERROR: WRITE_EXTERNAL_STORAGE verification failed in AndroidManifest.xml.")
+          print(f"Verified {manifest_path} includes WRITE_EXTERNAL_STORAGE (maxSdkVersion=28).")
           PY
 
       - name: Apply optimized TRUE NAIN launcher icons
