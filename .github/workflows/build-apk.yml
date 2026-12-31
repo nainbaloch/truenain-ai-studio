@@ -40,7 +40,7 @@ jobs:
               pkg = json.load(f)
 
           version = str(pkg.get("version", "")).strip()
-          m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
+          m = re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version)
           if not m:
               raise SystemExit(f"ERROR: package.json version '{version}' must be strict X.Y.Z semver.")
 
@@ -55,7 +55,7 @@ jobs:
           cap_versions = {}
           for name in cap_pkgs:
               ver = str(deps.get(name, "")).strip()
-              if not re.fullmatch(r"\d+\.\d+\.\d+", ver):
+              if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", ver):
                   raise SystemExit(f"ERROR: {name} must be pinned to an exact X.Y.Z version (found '{ver}').")
               cap_versions[name] = ver
           if len(set(cap_versions.values())) != 1:
@@ -406,8 +406,10 @@ jobs:
           with open(path, "w", encoding="utf-8") as f:
               f.write(dedented)
 
+          with open(path, "r", encoding="utf-8") as f:
+              final_src = f.read()
           for marker in ["TrueNainNativeBridge", "setFullscreen", "startSaveFile", "appendSaveChunk", "finishSaveFile", "abortSaveFile"]:
-              if marker not in dedented:
+              if marker not in final_src:
                   raise SystemExit(f"ERROR: Patched {path} is missing required marker '{marker}'.")
           print(f"Patched and verified {path} with TrueNainNative fullscreen + MediaStore save bridge.")
           PY
@@ -506,13 +508,67 @@ jobs:
               if rc_count != 1:
                   raise SystemExit("ERROR: Failed to add resourceConfigurations in android/app/build.gradle.")
 
-          # 3. Never allow debug signing on release builds
-          text = re.sub(r'\n?\s*signingConfig\s+signingConfigs\.debug', '', text)
+          def matching_brace(source, opening):
+              depth = 0
+              quote = None
+              escaped = False
+              line_comment = False
+              block_comment = False
+              index = opening
+              while index < len(source):
+                  char = source[index]
+                  next_char = source[index + 1] if index + 1 < len(source) else ""
+                  if line_comment:
+                      if char == "\n":
+                          line_comment = False
+                  elif block_comment:
+                      if char == "*" and next_char == "/":
+                          block_comment = False
+                          index += 1
+                  elif quote:
+                      if escaped:
+                          escaped = False
+                      elif char == "\\":
+                          escaped = True
+                      elif char == quote:
+                          quote = None
+                  elif char == "/" and next_char == "/":
+                      line_comment = True
+                      index += 1
+                  elif char == "/" and next_char == "*":
+                      block_comment = True
+                      index += 1
+                  elif char in ("'", '"'):
+                      quote = char
+                  elif char == "{":
+                      depth += 1
+                  elif char == "}":
+                      depth -= 1
+                      if depth == 0:
+                          return index
+                  index += 1
+              raise SystemExit("ERROR: Unbalanced braces in android/app/build.gradle.")
 
-          # 4. Inject release signingConfigs reading strictly from env vars
-          signing_block = (
-              "    signingConfigs {\n"
-              "        release {\n"
+          def find_block(source, name, start=0, end=None):
+              scoped = source[start:end]
+              match = re.search(rf"\b{re.escape(name)}\s*\{{", scoped)
+              if not match:
+                  return None
+              block_start = start + match.start()
+              opening = source.find("{", block_start, start + match.end())
+              return block_start, opening, matching_brace(source, opening)
+
+          # 3. Remove every debug-signing reference before configuring release.
+          text = re.sub(
+              r"^[ \t]*signingConfig\s+signingConfigs\.debug[ \t]*\n?",
+              "",
+              text,
+              flags=re.MULTILINE,
+          )
+
+          # 4. Inject or replace signingConfigs.release with environment-only credentials.
+          release_signing_body = (
+              "\n"
               "            def ksPath = System.getenv('RELEASE_KEYSTORE_PATH')\n"
               "            def ksPass = System.getenv('RELEASE_KEYSTORE_PASSWORD')\n"
               "            def kAlias = System.getenv('RELEASE_KEY_ALIAS')\n"
@@ -524,53 +580,110 @@ jobs:
               "            storePassword ksPass\n"
               "            keyAlias kAlias\n"
               "            keyPassword kPass\n"
-              "        }\n"
-              "    }\n"
+              "        "
           )
-          if "signingConfigs {" not in text:
-              text, sc_count = re.subn(r'(\n[ \t]*buildTypes\s*\{)', "\n" + signing_block + r'\1', text, count=1)
-              if sc_count != 1:
-                  raise SystemExit("ERROR: Failed to insert signingConfigs.release before buildTypes.")
+          signing_config = find_block(text, "signingConfigs")
+          if signing_config:
+              _, signing_open, signing_close = signing_config
+              release_config = find_block(text, "release", signing_open + 1, signing_close)
+              if release_config:
+                  _, release_open, release_close = release_config
+                  text = text[:release_open + 1] + release_signing_body + text[release_close:]
+              else:
+                  release_block = "        release {" + release_signing_body + "}\n"
+                  text = text[:signing_close] + "\n" + release_block + "    " + text[signing_close:]
+          else:
+              build_types = find_block(text, "buildTypes")
+              if not build_types:
+                  raise SystemExit("ERROR: Could not locate buildTypes in android/app/build.gradle.")
+              build_types_start = build_types[0]
+              signing_block = "    signingConfigs {\n        release {" + release_signing_body + "}\n    }\n\n"
+              text = text[:build_types_start] + signing_block + text[build_types_start:]
 
-          # 5. Switch to proguard-android-optimize.txt
-          if "proguard-android.txt" in text:
-              text = text.replace("proguard-android.txt", "proguard-android-optimize.txt")
-          if "proguard-android-optimize.txt" not in text:
-              raise SystemExit("ERROR: proguard-android-optimize.txt not present after Gradle patch.")
+          # 5. Switch to proguard-android-optimize.txt.
+          text = text.replace("proguard-android.txt", "proguard-android-optimize.txt")
 
-          # 6. Enable minifyEnabled + shrinkResources + signingConfig signingConfigs.release
-          release_re = re.compile(r'(release\s*\{)([^}]*)(\})', re.DOTALL)
-          m = release_re.search(text)
-          if not m:
-              raise SystemExit("ERROR: Could not locate buildTypes.release block in android/app/build.gradle.")
-          body = m.group(2)
-          if re.search(r'minifyEnabled\s+false', body):
-              body = re.sub(r'minifyEnabled\s+false', 'minifyEnabled true', body, count=1)
-          elif "minifyEnabled true" not in body:
-              body = "\n            minifyEnabled true" + body
-          if "shrinkResources true" not in body:
-              body = re.sub(r'(minifyEnabled\s+true)', r'\1\n            shrinkResources true', body, count=1)
-          if "signingConfig signingConfigs.release" not in body:
-              body = re.sub(r'(shrinkResources\s+true)', r'\1\n            signingConfig signingConfigs.release', body, count=1)
-          text = text[:m.start(2)] + body + text[m.end(2):]
+          # 6. Configure only buildTypes.release (not signingConfigs.release).
+          build_types = find_block(text, "buildTypes")
+          if not build_types:
+              raise SystemExit("ERROR: Could not locate buildTypes in android/app/build.gradle.")
+          _, build_types_open, build_types_close = build_types
+          release_block = find_block(text, "release", build_types_open + 1, build_types_close)
+          if not release_block:
+              raise SystemExit("ERROR: Could not locate buildTypes.release in android/app/build.gradle.")
+          release_start, release_open, release_close = release_block
+          line_start = text.rfind("\n", 0, release_start) + 1
+          release_indent = re.match(r"[ \t]*", text[line_start:release_start]).group(0)
+          property_indent = release_indent + "    "
+          release_body = text[release_open + 1:release_close]
 
-          # Final strict assertions
-          if "signingConfigs.debug" in text:
-              raise SystemExit("ERROR: signingConfigs.debug must not remain in android/app/build.gradle.")
-          for required in [
-              f"versionCode {version_code}",
-              f'versionName "{version_name}"',
-              'resourceConfigurations += ["en"]',
-              "proguard-android-optimize.txt",
-              "minifyEnabled true",
-              "shrinkResources true",
-              "signingConfig signingConfigs.release",
-          ]:
-              if required not in text:
-                  raise SystemExit(f"ERROR: Gradle patch verification failed; missing '{required}'.")
+          for setting in ["minifyEnabled", "shrinkResources"]:
+              setting_re = re.compile(rf"^([ \t]*{setting}[ \t]+)(?:true|false)[ \t]*$", re.MULTILINE)
+              if setting_re.search(release_body):
+                  release_body = setting_re.sub(r"\1true", release_body, count=1)
+              else:
+                  release_body = release_body.rstrip() + f"\n{property_indent}{setting} true\n{release_indent}"
 
+          release_body = re.sub(
+              r"^[ \t]*signingConfig\s+signingConfigs\.[A-Za-z0-9_]+[ \t]*\n?",
+              "",
+              release_body,
+              flags=re.MULTILINE,
+          )
+          release_body = release_body.rstrip() + f"\n{property_indent}signingConfig signingConfigs.release\n{release_indent}"
+          text = text[:release_open + 1] + release_body + text[release_close:]
+
+          def verify_gradle(source):
+              if "signingConfigs.debug" in source:
+                  raise SystemExit("ERROR: signingConfigs.debug must not remain in android/app/build.gradle.")
+              for required in [
+                  f"versionCode {version_code}",
+                  f'versionName "{version_name}"',
+                  'resourceConfigurations += ["en"]',
+                  "proguard-android-optimize.txt",
+              ]:
+                  if required not in source:
+                      raise SystemExit(f"ERROR: Gradle patch verification failed; missing '{required}'.")
+
+              signing_config = find_block(source, "signingConfigs")
+              if not signing_config:
+                  raise SystemExit("ERROR: signingConfigs block is missing after Gradle patch.")
+              _, signing_open, signing_close = signing_config
+              release_config = find_block(source, "release", signing_open + 1, signing_close)
+              if not release_config:
+                  raise SystemExit("ERROR: signingConfigs.release is missing after Gradle patch.")
+              signing_body = source[release_config[1] + 1:release_config[2]]
+              for key in [
+                  "RELEASE_KEYSTORE_PATH",
+                  "RELEASE_KEYSTORE_PASSWORD",
+                  "RELEASE_KEY_ALIAS",
+                  "RELEASE_KEY_PASSWORD",
+              ]:
+                  if f"System.getenv('{key}')" not in signing_body:
+                      raise SystemExit(f"ERROR: signingConfigs.release is missing System.getenv('{key}').")
+              if "throw new GradleException(" not in signing_body:
+                  raise SystemExit("ERROR: signingConfigs.release must fail when signing variables are missing.")
+
+              build_types = find_block(source, "buildTypes")
+              if not build_types:
+                  raise SystemExit("ERROR: buildTypes is missing after Gradle patch.")
+              release_block = find_block(source, "release", build_types[1] + 1, build_types[2])
+              if not release_block:
+                  raise SystemExit("ERROR: buildTypes.release is missing after Gradle patch.")
+              release_body = source[release_block[1] + 1:release_block[2]]
+              for required in [
+                  r"(?m)^[ \t]*minifyEnabled\s+true\s*$",
+                  r"(?m)^[ \t]*shrinkResources\s+true\s*$",
+                  r"(?m)^[ \t]*signingConfig\s+signingConfigs\.release\s*$",
+              ]:
+                  if not re.search(required, release_body):
+                      raise SystemExit(f"ERROR: buildTypes.release is missing required patch '{required}'.")
+
+          verify_gradle(text)
           with open(gradle_path, "w", encoding="utf-8") as f:
               f.write(text)
+          with open(gradle_path, "r", encoding="utf-8") as f:
+              verify_gradle(f.read())
 
           # 7. Append ProGuard keep rules and verify
           proguard_path = "android/app/proguard-rules.pro"
@@ -590,7 +703,7 @@ jobs:
           if os.path.isfile(proguard_path):
               with open(proguard_path, "r", encoding="utf-8") as f:
                   existing = f.read()
-          if "com.truenain.app.MainActivity" not in existing:
+          if "com.truenain.app.MainActivity" not in existing or "@android.webkit.JavascriptInterface" not in existing:
               with open(proguard_path, "a", encoding="utf-8") as f:
                   f.write("\n" + "\n".join(line.strip() for line in keep_rules.splitlines()) + "\n")
           with open(proguard_path, "r", encoding="utf-8") as f:
