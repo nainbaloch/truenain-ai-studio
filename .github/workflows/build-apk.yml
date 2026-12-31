@@ -539,7 +539,9 @@ jobs:
               raise SystemExit("ERROR: proguard-android-optimize.txt not present after Gradle patch.")
 
           # 6. Enable minifyEnabled + shrinkResources + signingConfig signingConfigs.release
-          release_re = re.compile(r'(release\s*\{)([^}]*)(\})', re.DOTALL)
+          # Anchor on `buildTypes { release {` so we never match the `release {` that step 4
+          # injects inside signingConfigs (that puts minifyEnabled on SigningConfig -> build fails).
+          release_re = re.compile(r'(buildTypes\s*\{\s*release\s*\{)([^}]*)(\})', re.DOTALL)
           m = release_re.search(text)
           if not m:
               raise SystemExit("ERROR: Could not locate buildTypes.release block in android/app/build.gradle.")
