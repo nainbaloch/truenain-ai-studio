@@ -6,6 +6,8 @@ const PREF_RESUME = 'tn_resume_positions';
 const PREF_SEEK_STEP = 'tn_seek_step';
 const PREF_AUTO_NEXT = 'tn_auto_next';
 
+export const MAX_PERSIST_VIDEO_BYTES = 250 * 1024 * 1024;
+
 export function getControlMap(): Record<string, boolean> {
   try {
     const raw = localStorage.getItem(PREF_CONTROLS);
@@ -110,12 +112,11 @@ function openDb(): Promise<IDBDatabase | null> {
   });
 }
 
-export async function persistVideoToDb(item: VideoItem): Promise<void> {
-  if (!item.file) return;
-  // Cap IndexedDB auto-persist at 250 MB per video so browser quota stays safe
-  if (item.size > 250 * 1024 * 1024) return;
+export async function persistVideoToDb(item: VideoItem): Promise<'saved' | 'too_large' | 'error'> {
+  if (!item.file) return 'error';
+  if (item.size > MAX_PERSIST_VIDEO_BYTES) return 'too_large';
   const db = await openDb();
-  if (!db) return;
+  if (!db) return 'error';
   const record: StoredVideoRecord = {
     id: item.id,
     name: item.name,
@@ -142,7 +143,7 @@ export async function persistVideoToDb(item: VideoItem): Promise<void> {
     }
   });
   db.close();
-}
+  return 'saved';
 
 export async function loadVideosFromDb(): Promise<VideoItem[]> {
   const db = await openDb();
