@@ -20,6 +20,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Setup Java 21
         uses: actions/setup-java@v4
@@ -30,35 +31,136 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install dependencies and build web app
+      - name: Resolve versionName and versionCode from package.json
         run: |
-          npm install
+          python3 - <<'PY'
+          import json, os, re
+
+          with open("package.json", "r", encoding="utf-8") as f:
+              pkg = json.load(f)
+
+          version = str(pkg.get("version", "")).strip()
+          m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
+          if not m:
+              raise SystemExit(f"ERROR: package.json version '{version}' must be strict X.Y.Z semver.")
+
+          major, minor, patch = (int(x) for x in m.groups())
+          version_code = major * 10000 + minor * 100 + patch
+          if version_code <= 2703:
+              raise SystemExit(f"ERROR: Computed versionCode {version_code} must be > 2703.")
+
+          # Enforce exact pinned Capacitor versions (no ^, ~, *, or dist-tags)
+          deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+          cap_pkgs = ["@capacitor/core", "@capacitor/cli", "@capacitor/android"]
+          cap_versions = {}
+          for name in cap_pkgs:
+              ver = str(deps.get(name, "")).strip()
+              if not re.fullmatch(r"\d+\.\d+\.\d+", ver):
+                  raise SystemExit(f"ERROR: {name} must be pinned to an exact X.Y.Z version (found '{ver}').")
+              cap_versions[name] = ver
+          if len(set(cap_versions.values())) != 1:
+              raise SystemExit(f"ERROR: Capacitor packages must share one exact version: {cap_versions}")
+
+          github_env = os.environ.get("GITHUB_ENV")
+          if github_env:
+              with open(github_env, "a", encoding="utf-8") as out:
+                  out.write(f"APP_VERSION_NAME={version}\n")
+                  out.write(f"APP_VERSION_CODE={version_code}\n")
+          print(f"Resolved Android versionName={version}, versionCode={version_code}, Capacitor={cap_versions['@capacitor/core']}")
+          PY
+
+      - name: Verify single committed lockfile and build web app
+        run: |
+          set -euo pipefail
+          if [ ! -f "package-lock.json" ]; then
+            echo "ERROR: package-lock.json is missing. Commit a single npm lockfile."
+            exit 1
+          fi
+          if [ -f "bun.lock" ] || [ -f "bun.lockb" ] || [ -f "yarn.lock" ] || [ -f "pnpm-lock.yaml" ]; then
+            echo "ERROR: Multiple lockfiles detected. Keep only package-lock.json."
+            exit 1
+          fi
+          npm ci
+          npm run lint
           npm run build
 
       - name: Prepare Capacitor Android project
         run: |
-          npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          set -euo pipefail
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
+          if [ ! -f "android/app/build.gradle" ]; then
+            echo "ERROR: android/app/build.gradle was not generated."
+            exit 1
+          fi
+
+      - name: Validate and decode release keystore from GitHub Secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "ERROR: Missing required GitHub Secret '${var}'. Release APKs cannot be signed with the debug key."
+              exit 1
+            fi
+          done
+
+          KEYSTORE_PATH="${{ runner.temp }}/release.keystore"
+          python3 - <<'PY'
+          import base64, os
+
+          raw = "".join(os.environ["KEYSTORE_BASE64"].split())
+          try:
+              data = base64.b64decode(raw, validate=True)
+          except Exception as exc:
+              raise SystemExit(f"ERROR: KEYSTORE_BASE64 is not valid base64: {exc}")
+          if len(data) < 64:
+              raise SystemExit("ERROR: Decoded keystore is unexpectedly small or invalid.")
+
+          out_path = os.path.join(os.environ["RUNNER_TEMP"], "release.keystore")
+          with open(out_path, "wb") as f:
+              f.write(data)
+          os.chmod(out_path, 0o600)
+          PY
+
+          CERT_INFO=$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" 2>&1) || {
+            echo "ERROR: Failed to read alias from release keystore. Verify KEYSTORE_PASSWORD and KEY_ALIAS."
+            exit 1
+          }
+          SHA256_LINE=$(echo "$CERT_INFO" | grep -i "SHA256:" | head -n 1 | xargs || true)
+          if [ -z "$SHA256_LINE" ]; then
+            echo "ERROR: Could not read SHA-256 fingerprint from release keystore."
+            exit 1
+          fi
+          echo "Release keystore SHA-256: $SHA256_LINE"
+          SHA256_HEX=$(echo "$SHA256_LINE" | sed 's/.*SHA256:[[:space:]]*//I' | tr -d ':' | tr 'A-F' 'a-f')
+          if [[ "$SHA256_HEX" != 328c0464* ]]; then
+            echo "::warning::Release keystore SHA-256 ($SHA256_HEX) does not start with 328c0464. It will NOT install as an in-place update over the old native app."
+          fi
 
       - name: Enable native Android immersive fullscreen and file saving
         run: |
           python3 - <<'PY'
-          import glob, os, re
+          import glob, re
 
           matches = glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True)
           if not matches:
-              print("MainActivity.java not found, skipping native bridge.")
-              raise SystemExit(0)
+              raise SystemExit("ERROR: MainActivity.java not found; native bridge patch failed.")
 
           path = matches[0]
           with open(path, "r", encoding="utf-8") as f:
               src = f.read()
 
           m = re.search(r"package\s+([A-Za-z0-9_.]+);", src)
-          pkg = m.group(1) if m else "com.truenain.app"
+          if not m:
+              raise SystemExit(f"ERROR: Could not detect Java package declaration in {path}.")
+          pkg = m.group(1)
 
           java_code = f"""package {pkg};
 
@@ -303,7 +405,11 @@ jobs:
           dedented = "\n".join(l[10:] if l.startswith("          ") else l for l in lines).strip() + "\n"
           with open(path, "w", encoding="utf-8") as f:
               f.write(dedented)
-          print(f"Patched {path} with TrueNainNative fullscreen + MediaStore save bridge.")
+
+          for marker in ["TrueNainNativeBridge", "setFullscreen", "startSaveFile", "appendSaveChunk", "finishSaveFile", "abortSaveFile"]:
+              if marker not in dedented:
+                  raise SystemExit(f"ERROR: Patched {path} is missing required marker '{marker}'.")
+          print(f"Patched and verified {path} with TrueNainNative fullscreen + MediaStore save bridge.")
           PY
 
       - name: Apply optimized TRUE NAIN launcher icons
@@ -318,8 +424,7 @@ jobs:
           std_src = "public/pwa-512x512.png"
           fg_src = "public/pwa-maskable-512x512.png"
           if not os.path.exists(std_src):
-              print("No icon source found, skipping.")
-              raise SystemExit(0)
+              raise SystemExit(f"ERROR: Required icon source '{std_src}' not found.")
 
           std_img = Image.open(std_src).convert("RGBA")
           fg_img = Image.open(fg_src if os.path.exists(fg_src) else std_src).convert("RGBA")
@@ -332,6 +437,7 @@ jobs:
               ("mipmap-xxxhdpi", 192, 432),
           ]
 
+          updated_densities = 0
           for folder, legacy_px, fg_px in densities:
               out_dir = os.path.join("android/app/src/main/res", folder)
               if not os.path.isdir(out_dir):
@@ -344,9 +450,14 @@ jobs:
               fg = fg_img.resize((fg_px, fg_px), Image.Resampling.LANCZOS)
               fg_opt = fg.quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.FLOYDSTEINBERG)
               fg_opt.save(os.path.join(out_dir, "ic_launcher_foreground.png"), optimize=True)
+              updated_densities += 1
 
-          # Also optimize large PNGs copied into assets/public (keeps same filenames & sizes for WebView/SW)
+          if updated_densities == 0:
+              raise SystemExit("ERROR: No android/app/src/main/res/mipmap-* folders were updated.")
+
+          # Optimize large PNGs copied into assets/public (keeps same filenames & sizes for WebView/SW)
           assets_dir = "android/app/src/main/assets/public"
+          optimized_assets = 0
           for name in ["pwa-512x512.png", "pwa-maskable-512x512.png", "pwa-192x192.png", "icon.png", "apple-touch-icon.png"]:
               p = os.path.join(assets_dir, name)
               if os.path.isfile(p):
@@ -356,48 +467,112 @@ jobs:
                   else:
                       opt = img.convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG)
                   opt.save(p, optimize=True)
+                  optimized_assets += 1
+          if optimized_assets == 0:
+              raise SystemExit(f"ERROR: No PNG assets were found in {assets_dir}.")
+          print(f"Updated {updated_densities} mipmap densities and optimized {optimized_assets} bundled PNG assets.")
           PY
 
-      - name: Enable R8 shrinking and compact release build
+      - name: Patch Gradle version, R8 shrinking, and release signing
         run: |
           python3 - <<'PY'
-          import re
+          import os, re
+
+          version_name = os.environ["APP_VERSION_NAME"]
+          version_code = os.environ["APP_VERSION_CODE"]
           gradle_path = "android/app/build.gradle"
+          if not os.path.isfile(gradle_path):
+              raise SystemExit(f"ERROR: {gradle_path} not found.")
+
           with open(gradle_path, "r", encoding="utf-8") as f:
               text = f.read()
 
-          # Keep only English AndroidX resources to drop dozens of unused locale tables
+          # 1. Set versionCode & versionName from package.json
+          text, vc_count = re.subn(r'versionCode\s+\d+', f'versionCode {version_code}', text, count=1)
+          if vc_count != 1:
+              raise SystemExit("ERROR: Failed to patch versionCode in android/app/build.gradle.")
+          text, vn_count = re.subn(r'versionName\s+"[^"]+"', f'versionName "{version_name}"', text, count=1)
+          if vn_count != 1:
+              raise SystemExit("ERROR: Failed to patch versionName in android/app/build.gradle.")
+
+          # 2. Keep only English AndroidX resources
           if "resourceConfigurations" not in text:
-              text = re.sub(
+              text, rc_count = re.subn(
                   r'(versionName\s+"[^"]+")',
                   r'\1\n        resourceConfigurations += ["en"]',
                   text,
                   count=1,
               )
+              if rc_count != 1:
+                  raise SystemExit("ERROR: Failed to add resourceConfigurations in android/app/build.gradle.")
 
-          # Enable R8 minify + resource shrinking + debug signing on release APK so it installs directly
-          text = text.replace(
-              "proguard-android.txt",
-              "proguard-android-optimize.txt",
+          # 3. Never allow debug signing on release builds
+          text = re.sub(r'\n?\s*signingConfig\s+signingConfigs\.debug', '', text)
+
+          # 4. Inject release signingConfigs reading strictly from env vars
+          signing_block = (
+              "    signingConfigs {\n"
+              "        release {\n"
+              "            def ksPath = System.getenv('RELEASE_KEYSTORE_PATH')\n"
+              "            def ksPass = System.getenv('RELEASE_KEYSTORE_PASSWORD')\n"
+              "            def kAlias = System.getenv('RELEASE_KEY_ALIAS')\n"
+              "            def kPass = System.getenv('RELEASE_KEY_PASSWORD')\n"
+              "            if (!ksPath || !ksPass || !kAlias || !kPass) {\n"
+              "                throw new GradleException('Missing release signing environment variables.')\n"
+              "            }\n"
+              "            storeFile file(ksPath)\n"
+              "            storePassword ksPass\n"
+              "            keyAlias kAlias\n"
+              "            keyPassword kPass\n"
+              "        }\n"
+              "    }\n"
           )
-          if "shrinkResources" not in text:
-              text = re.sub(
-                  r'(release\s*\{\s*\n\s*)minifyEnabled\s+false',
-                  r'\1minifyEnabled true\n            shrinkResources true\n            signingConfig signingConfigs.debug',
-                  text,
-                  count=1,
-              )
-          elif "signingConfig signingConfigs.debug" not in text:
-              text = re.sub(
-                  r'(release\s*\{)',
-                  r'\1\n            signingConfig signingConfigs.debug',
-                  text,
-                  count=1,
-              )
+          if "signingConfigs {" not in text:
+              text, sc_count = re.subn(r'(\n[ \t]*buildTypes\s*\{)', "\n" + signing_block + r'\1', text, count=1)
+              if sc_count != 1:
+                  raise SystemExit("ERROR: Failed to insert signingConfigs.release before buildTypes.")
+
+          # 5. Switch to proguard-android-optimize.txt
+          if "proguard-android.txt" in text:
+              text = text.replace("proguard-android.txt", "proguard-android-optimize.txt")
+          if "proguard-android-optimize.txt" not in text:
+              raise SystemExit("ERROR: proguard-android-optimize.txt not present after Gradle patch.")
+
+          # 6. Enable minifyEnabled + shrinkResources + signingConfig signingConfigs.release
+          release_re = re.compile(r'(release\s*\{)([^}]*)(\})', re.DOTALL)
+          m = release_re.search(text)
+          if not m:
+              raise SystemExit("ERROR: Could not locate buildTypes.release block in android/app/build.gradle.")
+          body = m.group(2)
+          if re.search(r'minifyEnabled\s+false', body):
+              body = re.sub(r'minifyEnabled\s+false', 'minifyEnabled true', body, count=1)
+          elif "minifyEnabled true" not in body:
+              body = "\n            minifyEnabled true" + body
+          if "shrinkResources true" not in body:
+              body = re.sub(r'(minifyEnabled\s+true)', r'\1\n            shrinkResources true', body, count=1)
+          if "signingConfig signingConfigs.release" not in body:
+              body = re.sub(r'(shrinkResources\s+true)', r'\1\n            signingConfig signingConfigs.release', body, count=1)
+          text = text[:m.start(2)] + body + text[m.end(2):]
+
+          # Final strict assertions
+          if "signingConfigs.debug" in text:
+              raise SystemExit("ERROR: signingConfigs.debug must not remain in android/app/build.gradle.")
+          for required in [
+              f"versionCode {version_code}",
+              f'versionName "{version_name}"',
+              'resourceConfigurations += ["en"]',
+              "proguard-android-optimize.txt",
+              "minifyEnabled true",
+              "shrinkResources true",
+              "signingConfig signingConfigs.release",
+          ]:
+              if required not in text:
+                  raise SystemExit(f"ERROR: Gradle patch verification failed; missing '{required}'.")
 
           with open(gradle_path, "w", encoding="utf-8") as f:
               f.write(text)
 
+          # 7. Append ProGuard keep rules and verify
           proguard_path = "android/app/proguard-rules.pro"
           keep_rules = """
           # Capacitor & WebView JS bridge
@@ -412,27 +587,54 @@ jobs:
           -dontwarn com.google.errorprone.annotations.**
           """
           existing = ""
-          try:
+          if os.path.isfile(proguard_path):
               with open(proguard_path, "r", encoding="utf-8") as f:
                   existing = f.read()
-          except FileNotFoundError:
-              pass
           if "com.truenain.app.MainActivity" not in existing:
               with open(proguard_path, "a", encoding="utf-8") as f:
                   f.write("\n" + "\n".join(line.strip() for line in keep_rules.splitlines()) + "\n")
+          with open(proguard_path, "r", encoding="utf-8") as f:
+              final_pg = f.read()
+          if "com.truenain.app.MainActivity" not in final_pg or "@android.webkit.JavascriptInterface" not in final_pg:
+              raise SystemExit("ERROR: ProGuard keep rules verification failed.")
+
+          print(f"Verified Gradle patch: versionName={version_name}, versionCode={version_code}, release signing enabled.")
           PY
 
-      - name: Build compact Android APK
+      - name: Build signed release Android APK
         working-directory: android
+        env:
+          RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: Collect APK artifact
+      - name: Collect and verify APK artifact
         run: |
+          set -euo pipefail
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -s "$APK_SRC" ]; then
+            echo "ERROR: Expected signed release APK not found at $APK_SRC"
+            exit 1
+          fi
           mkdir -p apk-output
-          cp android/app/build/outputs/apk/release/app-release.apk apk-output/TRUE-NAIN.apk
+          cp "$APK_SRC" apk-output/TRUE-NAIN.apk
           ls -lh apk-output/TRUE-NAIN.apk
+          echo "APK versionName=$APP_VERSION_NAME versionCode=$APP_VERSION_CODE"
+          sha256sum apk-output/TRUE-NAIN.apk
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1 || true)
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found in ANDROID_HOME/build-tools."
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose --print-certs apk-output/TRUE-NAIN.apk
+
+      - name: Cleanup temporary keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/release.keystore"
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
