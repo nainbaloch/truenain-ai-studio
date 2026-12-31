@@ -125,17 +125,21 @@ export function normalizeDeg(deg: number): number {
 /**
  * Generates metadata and thumbnail for a user-selected video File using an offscreen video element.
  */
-export async function probeVideoFile(
-  file: File,
-  existingUrl?: string,
-): Promise<{
+export interface VideoProbeResult {
   url: string;
   durationSec: number;
   width: number;
   height: number;
   fpsEstimate: number;
+  fpsEstimated: boolean;
+  fpsIsVfr: boolean;
   thumbUrl?: string;
-}> {
+}
+
+export async function probeVideoFile(
+  file: File,
+  existingUrl?: string,
+): Promise<VideoProbeResult> {
   const url = existingUrl ?? URL.createObjectURL(file);
   return new Promise((resolve) => {
     const video = document.createElement('video');
@@ -145,7 +149,7 @@ export async function probeVideoFile(
     video.src = url;
 
     let done = false;
-    const finish = (thumbUrl?: string) => {
+    const finish = (thumbUrl?: string, fpsEst = 30, fpsEstimated = true, fpsIsVfr = false) => {
       if (done) return;
       done = true;
       const durationSec = Number.isFinite(video.duration) ? video.duration : 0;
@@ -159,7 +163,9 @@ export async function probeVideoFile(
         durationSec,
         width,
         height,
-        fpsEstimate: 30,
+        fpsEstimate: fpsEst,
+        fpsEstimated,
+        fpsIsVfr,
         thumbUrl,
       });
     };
@@ -172,7 +178,7 @@ export async function probeVideoFile(
         video.currentTime = seekTarget;
       } else {
         window.clearTimeout(timer);
-        finish();
+        finish(undefined, 30, true, false);
       }
     };
 
@@ -187,18 +193,18 @@ export async function probeVideoFile(
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(video, 0, 0, w, h);
-          finish(canvas.toDataURL('image/jpeg', 0.72));
+          finish(undefined, 30, true, false);
           return;
         }
       } catch {
         // Ignore canvas errors (e.g. unsupported codec)
       }
-      finish();
+      finish(undefined, 30, true, false);
     };
 
     video.onerror = () => {
       window.clearTimeout(timer);
-      finish();
+      finish(undefined, 30, true, false);
     };
   });
 }
@@ -441,84 +447,3 @@ export async function detectVideoFps(
   });
 }
 
-export interface VideoProbeResult {
-  url: string;
-  durationSec: number;
-  width: number;
-  height: number;
-  fpsEstimate: number;
-  fpsEstimated: boolean;
-  fpsIsVfr: boolean;
-  thumbUrl?: string;
-}
-
-export async function probeVideoFile(
-  file: File,
-  existingUrl?: string,
-): Promise<VideoProbeResult> {
-  const url = existingUrl ?? URL.createObjectURL(file);
-  return new Promise((resolve) => {
-    const video = document.createElement('video');
-    video.preload = 'metadata';
-    video.muted = true;
-    video.playsInline = true;
-    video.src = url;
-    let done = false;
-    const finish = (thumbUrl?: string, fpsEst = 30, fpsEstimated = true, fpsIsVfr = false) => {
-      if (done) return;
-      done = true;
-      const durationSec = Number.isFinite(video.duration) ? video.duration : 0;
-      const width = video.videoWidth || 0;
-      const height = video.videoHeight || 0;
-      video.removeAttribute('src');
-      video.load();
-      resolve({
-        url,
-        durationSec,
-        width,
-        height,
-        fpsEstimate: fpsEst,
-        fpsEstimated,
-        fpsIsVfr,
-        thumbUrl,
-      });
-    };
-    const timer = window.setTimeout(() => finish(), 4000);
-    video.onloadedmetadata = async () => {
-      window.clearTimeout(timer);
-      try {
-        const fpsResult = await detectVideoFps(url, video.duration || 0);
-        const seekTarget = Math.min(0.5, Math.max(0, (video.duration || 0) * 0.1));
-        if (seekTarget > 0) {
-          video.currentTime = seekTarget;
-        } else {
-          finish(undefined, fpsResult.fps, fpsResult.fpsEstimated, fpsResult.fpsIsVfr);
-        }
-      } catch {
-        finish(undefined, 30, true, false);
-      }
-    };
-    video.onseeked = () => {
-      if (done) return;
-      try {
-        const w = 224;
-        const h = Math.max(126, Math.round((video.videoHeight / (video.videoWidth || 1)) * w));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(video, 0, 0, w, h);
-          finish(canvas.toDataURL('image/jpeg', 0.72));
-          return;
-        }
-      } catch {
-      }
-      finish(undefined);
-    };
-    video.onerror = () => {
-      window.clearTimeout(timer);
-      finish(undefined, 30, true, false);
-    };
-  });
-}
