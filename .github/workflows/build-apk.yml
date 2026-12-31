@@ -147,7 +147,7 @@ jobs:
       - name: Enable native Android immersive fullscreen and file saving
         run: |
           python3 - <<'PY'
-          import glob, re
+          import glob, os, re
 
           matches = glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True)
           if not matches:
@@ -166,15 +166,18 @@ jobs:
 
           import android.content.ContentResolver;
           import android.content.ContentValues;
+          import android.content.pm.PackageManager;
           import android.media.MediaScannerConnection;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Environment;
+          import android.Manifest;
           import android.provider.MediaStore;
           import android.util.Base64;
           import android.view.WindowManager;
           import android.webkit.JavascriptInterface;
+          import androidx.core.app.ActivityCompat;
           import androidx.core.view.WindowCompat;
           import androidx.core.view.WindowInsetsCompat;
           import androidx.core.view.WindowInsetsControllerCompat;
@@ -308,16 +311,20 @@ jobs:
                               save.isMediaStore = true;
                               save.displayPath = relDir + "/" + filename;
                           }} else {{
-                              String baseDir;
-                              if (mime.startsWith("image/")) {{
+                          String baseDir;
+                              if (mime.startsWith("image/")) {
                                   baseDir = Environment.DIRECTORY_PICTURES;
-                              }} else if (mime.startsWith("video/")) {{
+                              } else if (mime.startsWith("video/")) {
                                   baseDir = Environment.DIRECTORY_MOVIES;
-                              }} else {{
+                              } else {
                                   baseDir = Environment.DIRECTORY_DOWNLOADS;
-                              }}
+                              }
                               File dir = new File(Environment.getExternalStoragePublicDirectory(baseDir), "TRUE NAIN");
-                              if (!dir.exists()) dir.mkdirs();
+                              if (!dir.exists() && !dir.mkdirs()) return "";
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                                  ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1001);
+                                  return "PERMISSION_REQUIRED";
+                              }
                               File outFile = new File(dir, filename);
                               save.file = outFile;
                               save.out = new FileOutputStream(outFile);
@@ -408,7 +415,7 @@ jobs:
 
           with open(path, "r", encoding="utf-8") as f:
               final_src = f.read()
-          for marker in ["TrueNainNativeBridge", "setFullscreen", "startSaveFile", "appendSaveChunk", "finishSaveFile", "abortSaveFile"]:
+          for marker in ["TrueNainNativeBridge", "setFullscreen", "startSaveFile", "appendSaveChunk", "finishSaveFile", "abortSaveFile", "PERMISSION_REQUIRED"]:
               if marker not in final_src:
                   raise SystemExit(f"ERROR: Patched {path} is missing required marker '{marker}'.")
           print(f"Patched and verified {path} with TrueNainNative fullscreen + MediaStore save bridge.")
@@ -712,6 +719,27 @@ jobs:
               raise SystemExit("ERROR: ProGuard keep rules verification failed.")
 
           print(f"Verified Gradle patch: versionName={version_name}, versionCode={version_code}, release signing enabled.")
+          PY
+
+      - name: Patch AndroidManifest.xml for WRITE_EXTERNAL_STORAGE
+        run: |
+          python3 - <<'PY'
+          import os
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          if not os.path.isfile(manifest_path):
+              raise SystemExit(f"ERROR: {manifest_path} not found.")
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              text = f.read()
+          perm = '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />'
+          if perm not in text:
+              text = text.replace("<application", perm + "\n<application", 1)
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(text)
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              final = f.read()
+          if perm not in final:
+              raise SystemExit("ERROR: WRITE_EXTERNAL_STORAGE permission not added to AndroidManifest.xml")
+          print("Verified AndroidManifest.xml WRITE_EXTERNAL_STORAGE permission added.")
           PY
 
       - name: Build signed release Android APK
