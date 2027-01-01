@@ -15,10 +15,12 @@ import {
   computeTotalFrames,
   downloadBlob,
   formatFpsLabel,
+  frameSeekTime,
   getRecommendedZipBatchSize,
   normalizeDeg,
   parseFrameSelection,
   splitIntoBatches,
+  waitForFramePaint,
 } from '../engine/playbackMath';
 
 interface ExtractorScreenProps {
@@ -187,10 +189,7 @@ export const ExtractorScreen: React.FC<ExtractorScreenProps> = ({
         for (let j = 0; j < batch.length; j++) {
           if (cancelRef.current) break;
           const frameIdx = batch[j];
-          const targetSec = Math.min(
-            Math.max(0, (videoEl.duration || 0) - 0.001),
-            frameIdx / sourceFps,
-          );
+          const targetSec = frameSeekTime(frameIdx, sourceFps, videoEl.duration || 0);
           const seekOk = await seekVerified(targetSec);
           if (cancelRef.current) break;
 
@@ -207,6 +206,7 @@ export const ExtractorScreen: React.FC<ExtractorScreenProps> = ({
             continue;
           }
 
+          await waitForFramePaint();
           ctx.save();
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           ctx.translate(canvas.width / 2, canvas.height / 2);

@@ -115,3 +115,33 @@ test('getRecommendedZipBatchSize scales down for higher resolutions and PNG', ()
   assert.equal(getRecommendedZipBatchSize(1920, 1080, 'jpeg'), 300);
   assert.equal(getRecommendedZipBatchSize(1280, 720, 'jpeg'), 400);
 });
+
+test('classifyFrameDeltas reads millisecond-rounded timestamps correctly', () => {
+  for (const fps of [24, 30, 60]) {
+    const stamps = Array.from({ length: 151 }, (_, i) => Math.round((i * 1000) / fps) / 1000);
+    const deltas = stamps.slice(1).map((t, i) => t - stamps[i]);
+    assert.equal(classifyFrameDeltas(deltas).fps, fps);
+  }
+});
+
+test('classifyFrameDeltas keeps 59.94 apart from 60', () => {
+  const stamps = Array.from({ length: 151 }, (_, i) => Math.round((i * 1001) / 60) / 1000);
+  const deltas = stamps.slice(1).map((t, i) => t - stamps[i]);
+  assert.equal(classifyFrameDeltas(deltas).fps, 59.94);
+});
+
+test('frameSeekTime aims inside the frame and frameIndexAt maps back to it', () => {
+  for (const fps of [23.976, 24, 25, 29.97, 30, 50, 59.94, 60]) {
+    for (let i = 0; i < 1500; i += 1) {
+      assert.equal(mod.frameIndexAt(mod.frameSeekTime(i, fps, 100), fps), i);
+      assert.equal(mod.frameIndexAt(i / fps, fps), i);
+    }
+  }
+});
+
+test('classifyFrameDeltas still reads 59.94 when some frames are dropped', () => {
+  const all = Array.from({ length: 171 }, (_, i) => Math.round((i * 1001) / 60) / 1000);
+  const stamps = all.filter((_, i) => i % 9 !== 4);
+  const deltas = stamps.slice(1).map((t, i) => t - stamps[i]);
+  assert.equal(classifyFrameDeltas(deltas).fps, 59.94);
+});

@@ -24,6 +24,36 @@ export function formatSpeed(s: number): string {
   return `${s.toFixed(2)}x`;
 }
 
+/**
+ * Time to seek to for a given frame. Aims at the middle of the frame: seeking to the exact
+ * boundary (idx / fps) often returns the previous frame.
+ */
+export function frameSeekTime(frameIdx: number, fps: number, durationSec: number): number {
+  const target = (frameIdx + 0.5) / fps;
+  return Math.max(0, Math.min(durationSec - 0.001, target));
+}
+
+/** Frame that is on screen at a given time. */
+export function frameIndexAt(timeSec: number, fps: number): number {
+  return Math.max(0, Math.floor(timeSec * fps + 0.001));
+}
+
+/**
+ * Resolves once a seeked frame has had time to reach the screen. The timeout keeps long
+ * exports moving when requestAnimationFrame is paused (app in background).
+ */
+export function waitForFramePaint(): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 100);
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        resolve();
+      }),
+    );
+  });
+}
+
 export function fmtClock(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
   const hrs = Math.floor(s / 3600);
@@ -199,7 +229,18 @@ export function classifyFrameDeltas(deltas: number[]): FpsDetectionResult {
   const outlierRatio = outliers / valid.length;
   const isVfr = iqrRatio > 0.12 || outlierRatio > 0.18;
 
-  const rawFps = 1 / medianDt;
+  // Count frames over total time, not the median step: WebM timestamps are whole milliseconds,
+  // so 60 fps arrives as a mix of 16 ms and 17 ms steps. A dropped frame shows up as one step
+  // two or three frames long, so it still counts the right number of frames.
+  let frames = 0;
+  let span = 0;
+  for (const d of valid) {
+    const steps = Math.round(d / medianDt);
+    if (steps < 1 || steps > 3 || Math.abs(d / (steps * medianDt) - 1) > 0.25) continue;
+    frames += steps;
+    span += d;
+  }
+  const rawFps = span > 0 ? frames / span : 1 / medianDt;
   let nearest: number = STANDARD_FPS[0];
   let bestDiff = Math.abs(rawFps - nearest);
   for (const cand of STANDARD_FPS) {
@@ -265,7 +306,7 @@ export async function detectVideoFps(
 
     const timer = window.setTimeout(() => {
       finish(classifyFrameDeltas(deltas));
-    }, 2200);
+    }, 3500);
 
     const onFrame = (_now: number, meta: { mediaTime: number }) => {
       if (done) return;
@@ -279,7 +320,9 @@ export async function detectVideoFps(
         lastMediaTime = meta.mediaTime;
       }
 
-      if (deltas.length >= 36) {
+      // A long enough span is needed to tell 59.94 from 60 and 29.97 from 30
+      const spanSec = deltas.reduce((sum, d) => sum + d, 0);
+      if (deltas.length >= 150 || (deltas.length >= 36 && spanSec >= 2.5)) {
         finish(classifyFrameDeltas(deltas));
         return;
       }

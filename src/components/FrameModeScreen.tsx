@@ -35,8 +35,11 @@ import {
   fmtClock,
   fmtPts,
   formatFpsLabel,
+  frameIndexAt,
+  frameSeekTime,
   maxManualFps,
   normalizeDeg,
+  waitForFramePaint,
 } from '../engine/playbackMath';
 import { scoreFrameSharpness } from '../engine/sharpFrameScorer';
 import { ControlsSheet, SheetTab } from './ControlsSheet';
@@ -116,7 +119,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
 
   const totalFrames = Math.max(1, Math.round(duration * sourceFps));
   const [frameIndex, setFrameIndex] = useState(() =>
-    Math.max(0, Math.min(totalFrames - 1, Math.round(initialPositionSec * sourceFps))),
+    Math.max(0, Math.min(totalFrames - 1, frameIndexAt(initialPositionSec, sourceFps))),
   );
   const frameIndexRef = useRef(frameIndex);
   frameIndexRef.current = frameIndex;
@@ -319,7 +322,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
       setFrameIndex(clamped);
       const vid = videoRef.current;
       if (!vid || duration <= 0) return;
-      const targetTime = Math.min(duration - 0.001, Math.max(0, clamped / sourceFps));
+      const targetTime = frameSeekTime(clamped, sourceFps, duration);
       if (Math.abs(vid.currentTime - targetTime) < 0.001) {
         captureFrame();
       } else {
@@ -360,9 +363,10 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
     let cancelled = false;
 
     if (holdBoost) {
-      const startSec = Math.min(
-        Math.max(0, (duration || vid.duration || 0) - 0.001),
-        Math.max(0, frameIndexRef.current / sourceFps),
+      const startSec = frameSeekTime(
+        frameIndexRef.current,
+        sourceFps,
+        duration || vid.duration || 0,
       );
       if (Math.abs(vid.currentTime - startSec) > 0.02) {
         vid.currentTime = startSec;
@@ -423,7 +427,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
         if (vid.readyState >= 2) {
           captureFrameRef.current();
           setFrameIndex(
-            Math.max(0, Math.min(totalFrames - 1, Math.round(vid.currentTime * sourceFps))),
+            Math.min(totalFrames - 1, frameIndexAt(vid.currentTime, sourceFps)),
           );
         }
       };
@@ -439,7 +443,7 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
           resolve();
           return;
         }
-        const targetTime = Math.min(duration - 0.001, Math.max(0, targetIdx / sourceFps));
+        const targetTime = frameSeekTime(targetIdx, sourceFps, duration);
         setFrameIndex(targetIdx);
         if (Math.abs(vid.currentTime - targetTime) < 0.001) {
           captureFrameRef.current();
@@ -451,7 +455,8 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
           if (settled) return;
           settled = true;
           vid.removeEventListener('seeked', done);
-          resolve();
+          // Let the frame reach the screen before the next seek starts
+          void waitForFramePaint().then(resolve);
         };
         vid.addEventListener('seeked', done);
         vid.currentTime = targetTime;
@@ -647,7 +652,8 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
 
     for (let n = 0; n < 9; n++) {
       const targetIdx = Math.max(0, Math.min(totalFrames - 1, center + (n - 4) * 4));
-      await seekTo(targetIdx / sourceFps);
+      await seekTo(frameSeekTime(targetIdx, sourceFps, duration));
+      await waitForFramePaint();
       ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
       const s = scoreFrameSharpness(canvas);
       if (s > bestScore) {
@@ -928,14 +934,11 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
             0,
             Math.min(
               Math.max(0, Math.round((v.duration || 0) * sourceFps) - 1),
-              Math.round(initialPositionSec * sourceFps),
+              frameIndexAt(initialPositionSec, sourceFps),
             ),
           );
           setFrameIndex(targetIdx);
-          const targetTime = Math.min(
-            Math.max(0, targetIdx / sourceFps),
-            Math.max(0, (v.duration || 0) - 0.001),
-          );
+          const targetTime = frameSeekTime(targetIdx, sourceFps, v.duration || 0);
           if (Math.abs(v.currentTime - targetTime) < 0.001) {
             if (v.readyState >= 2) captureFrame();
           } else {
@@ -948,7 +951,9 @@ export const FrameModeScreen: React.FC<FrameModeScreenProps> = ({
             captureFrame();
           }
         }}
-        onSeeked={captureFrame}
+        onSeeked={() => {
+          void waitForFramePaint().then(() => captureFrameRef.current());
+        }}
       />
 
       {/* Display canvas */}
